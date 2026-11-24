@@ -1114,11 +1114,15 @@ class TestOpenBaoKBM(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         kbm_open_client_connection()
 
+    @patch("requests.Session.get")
     @patch("requests.Session.post")
-    def test_approle_login_sets_token_and_uses_expected_request(self, mock_post):
+    def test_approle_login_sets_token_and_uses_expected_request(
+        self, mock_post, mock_get
+    ):
         response = MagicMock(status_code=200)
         response.json.return_value = {"auth": {"client_token": " client-token "}}
         mock_post.return_value = response
+        mock_get.return_value = MagicMock(status_code=200)
         client = _OpenBaoClient(
             url="https://bao.example:8200",
             auth_method="approle",
@@ -1156,12 +1160,68 @@ class TestOpenBaoKBM(unittest.TestCase):
                 _OpenBaoClient(url="https://bao.example:8200", **kwargs)
 
     def test_factory_rejects_invalid_renewal_configuration(self):
-        with patch(
-            "plugins.tas_kbm_openbao._load_config_file",
-            return_value={"BAO_TOKEN_RENEW_ON_401": "maybe"},
+        for config in (
+            {"BAO_TOKEN_RENEW_ON_401": "maybe"},
+            {"BAO_TOKEN_RENEW_ON_AUTH_ERROR": "maybe"},
         ):
-            with self.assertRaises(ValueError):
-                kbm_open_client_connection("ignored.yaml")
+            with self.subTest(config=config):
+                with patch(
+                    "plugins.tas_kbm_openbao._load_config_file", return_value=config
+                ):
+                    with self.assertRaises(ValueError):
+                        kbm_open_client_connection("ignored.yaml")
+
+    def test_renewal_configuration_alias_and_precedence(self):
+        cases = (
+            (
+                "legacy configuration name",
+                {"BAO_TOKEN_RENEW_ON_401": "false"},
+                {},
+                False,
+            ),
+            (
+                "new configuration name wins",
+                {
+                    "BAO_TOKEN_RENEW_ON_AUTH_ERROR": "false",
+                    "BAO_TOKEN_RENEW_ON_401": "true",
+                },
+                {},
+                False,
+            ),
+            (
+                "environment overrides configuration",
+                {"BAO_TOKEN_RENEW_ON_AUTH_ERROR": "false"},
+                {"BAO_TOKEN_RENEW_ON_401": "true"},
+                True,
+            ),
+            (
+                "new environment name wins",
+                {},
+                {
+                    "BAO_TOKEN_RENEW_ON_AUTH_ERROR": "false",
+                    "BAO_TOKEN_RENEW_ON_401": "true",
+                },
+                False,
+            ),
+        )
+        for name, config, environment, expected in cases:
+            with self.subTest(name=name):
+                with (
+                    patch.dict(
+                        os.environ,
+                        {"BAO_URL": "https://127.0.0.1:8200", **environment},
+                        clear=True,
+                    ),
+                    patch(
+                        "plugins.tas_kbm_openbao._load_config_file",
+                        return_value=config,
+                    ),
+                ):
+                    client = kbm_open_client_connection("ignored.yaml")
+                    try:
+                        self.assertEqual(client.token_renew_on_401, expected)
+                    finally:
+                        client.close()
 
     def test_approle_mount_validation(self):
         self.assertEqual(
@@ -1183,13 +1243,15 @@ class TestOpenBaoKBM(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 _validate_mount_name(value, "approle_mount")
 
+    @patch("requests.Session.get")
     @patch("requests.Session.post")
-    def test_approle_secret_file_takes_precedence(self, mock_post):
+    def test_approle_secret_file_takes_precedence(self, mock_post, mock_get):
         import tempfile
 
         response = MagicMock(status_code=200)
         response.json.return_value = {"auth": {"client_token": "client-token"}}
         mock_post.return_value = response
+        mock_get.return_value = MagicMock(status_code=200)
         with tempfile.NamedTemporaryFile("w", delete=False) as secret_file:
             secret_file.write("file-secret\n")
             path = secret_file.name
@@ -1288,6 +1350,107 @@ class TestOpenBaoKBM(unittest.TestCase):
                     secret_id="secret-id",
                 )
 
+    @patch("requests.Session.get")
+    @patch("requests.Session.post")
+    def test_renew_token_status_classification(self, mock_post, mock_get):
+        login_response = MagicMock(status_code=200)
+        login_response.json.return_value = {"auth": {"client_token": "token-a"}}
+        mock_post.return_value = login_response
+        mock_get.return_value = MagicMock(status_code=200)
+
+        client = _OpenBaoClient(
+            url="https://bao.example:8200",
+            auth_method="approle",
+            role_id="role-id",
+            secret_id="secret-id",
+        )
+        try:
+            for status in (400, 401, 403, 404):
+                response = MagicMock(status_code=status)
+                with (
+                    self.subTest(status=status),
+                    patch.object(client, "_execute_request", return_value=response),
+                ):
+                    self.assertFalse(client._renew_token())
+
+            for status in (429, 500, 502, 503, 504):
+                response = MagicMock(status_code=status)
+                with (
+                    self.subTest(status=status),
+                    patch.object(client, "_execute_request", return_value=response),
+                    self.assertRaises(OpenBaoUnavailableError),
+                ):
+                    client._renew_token()
+
+            response = MagicMock(status_code=418)
+            with (
+                patch.object(client, "_execute_request", return_value=response),
+                self.assertRaises(OpenBaoResponseError),
+            ):
+                client._renew_token()
+        finally:
+            client.close()
+
+    @patch("requests.Session.get")
+    @patch("requests.Session.post")
+    def test_renew_token_rejects_malformed_success_payloads(self, mock_post, mock_get):
+        login_response = MagicMock(status_code=200)
+        login_response.json.return_value = {"auth": {"client_token": "token-a"}}
+        mock_post.return_value = login_response
+        mock_get.return_value = MagicMock(status_code=200)
+
+        client = _OpenBaoClient(
+            url="https://bao.example:8200",
+            auth_method="approle",
+            role_id="role-id",
+            secret_id="secret-id",
+        )
+        try:
+            for payload in (
+                {},
+                {"auth": {}},
+                {"auth": {"client_token": 1}},
+                {"auth": {"client_token": ""}},
+                {"auth": {"client_token": "   "}},
+            ):
+                response = MagicMock(status_code=200)
+                response.json.return_value = payload
+                with (
+                    self.subTest(payload=payload),
+                    patch.object(client, "_execute_request", return_value=response),
+                    self.assertRaises(OpenBaoResponseError),
+                ):
+                    client._renew_token()
+
+            response = MagicMock(status_code=200)
+            response.json.side_effect = ValueError("malformed JSON")
+            with (
+                patch.object(client, "_execute_request", return_value=response),
+                self.assertRaises(OpenBaoResponseError),
+            ):
+                client._renew_token()
+        finally:
+            client.close()
+
+    @patch("requests.Session.get")
+    @patch("requests.Session.post")
+    def test_approle_login_requires_lookup_self_permission(self, mock_post, mock_get):
+        login = MagicMock(status_code=200)
+        login.json.return_value = {"auth": {"client_token": "token-a"}}
+        mock_post.return_value = login
+        mock_get.return_value = MagicMock(status_code=403)
+
+        with self.assertLogs("tas.plugins.tas_kbm_openbao", level="ERROR") as logs:
+            with self.assertRaises(OpenBaoResponseError):
+                _OpenBaoClient(
+                    url="https://bao.example:8200",
+                    auth_method="approle",
+                    role_id="role-id",
+                    secret_id="secret-id",
+                )
+
+        self.assertTrue(any("auth/token/lookup-self" in line for line in logs.output))
+
     @patch("requests.Session.post")
     def test_failed_approle_initialization_closes_session(self, mock_post):
         mock_post.side_effect = ConnectionError(
@@ -1316,7 +1479,11 @@ class TestOpenBaoKBM(unittest.TestCase):
         first = MagicMock(status_code=401)
         second = MagicMock(status_code=200)
         second.json.return_value = {"data": {"data": {"secret": "value"}}}
-        mock_get.side_effect = [first, second]
+        mock_get.side_effect = [
+            MagicMock(status_code=200),
+            first,
+            second,
+        ]
         client = _OpenBaoClient(
             url="https://bao.example:8200",
             auth_method="approle",
@@ -1332,16 +1499,110 @@ class TestOpenBaoKBM(unittest.TestCase):
                 .endswith("/v1/auth/token/renew-self")
             )
             self.assertNotIn("json", mock_post.call_args_list[1].kwargs)
-            self.assertEqual(mock_get.call_count, 2)
+            self.assertEqual(mock_get.call_count, 3)
             self.assertEqual(client.token, "token-b")
         finally:
             client.close()
 
+    @patch("requests.Session.get")
     @patch("requests.Session.post")
-    def test_nested_approle_mount_login_url(self, mock_post):
+    def test_forbidden_permission_denial_does_not_relogin(self, mock_post, mock_get):
+        login_response = MagicMock(status_code=200)
+        login_response.json.return_value = {"auth": {"client_token": "token-a"}}
+        mock_post.return_value = login_response
+        denied_read = MagicMock(status_code=403)
+        lookup_valid = MagicMock(status_code=200)
+        mock_get.side_effect = [
+            MagicMock(status_code=200),
+            denied_read,
+            lookup_valid,
+        ]
+        client = _OpenBaoClient(
+            url="https://bao.example:8200",
+            auth_method="approle",
+            role_id="role-id",
+            secret_id="secret-id",
+        )
+        try:
+            with self.assertRaises(OpenBaoResponseError):
+                client.get_secret("key")
+            self.assertEqual(mock_post.call_count, 1)
+            self.assertEqual(mock_get.call_count, 3)
+        finally:
+            client.close()
+
+    @patch("requests.Session.get")
+    @patch("requests.Session.post")
+    def test_lookup_self_temporary_error_is_unavailable(self, mock_post, mock_get):
+        login_response = MagicMock(status_code=200)
+        login_response.json.return_value = {"auth": {"client_token": "token-a"}}
+        mock_post.return_value = login_response
+        mock_get.side_effect = [
+            MagicMock(status_code=200),
+            MagicMock(status_code=403),
+            MagicMock(status_code=503),
+        ]
+
+        client = _OpenBaoClient(
+            url="https://bao.example:8200",
+            auth_method="approle",
+            role_id="role-id",
+            secret_id="secret-id",
+        )
+        try:
+            with self.assertRaises(OpenBaoUnavailableError):
+                client.get_secret("key")
+            self.assertEqual(mock_post.call_count, 1)
+            self.assertEqual(mock_get.call_count, 3)
+        finally:
+            client.close()
+
+    @patch("requests.Session.get")
+    @patch("requests.Session.post")
+    def test_revoked_approle_token_reauthenticates_after_403(self, mock_post, mock_get):
+        login_response = MagicMock(status_code=200)
+        login_response.json.return_value = {"auth": {"client_token": "token-a"}}
+        renew_response = MagicMock(status_code=200)
+        renew_response.json.return_value = {"auth": {"client_token": "token-b"}}
+        mock_post.side_effect = [login_response, renew_response]
+
+        forbidden_read = MagicMock(status_code=403)
+        revoked_token_lookup = MagicMock(status_code=403)
+        successful_retry = MagicMock(status_code=200)
+        successful_retry.json.return_value = {"data": {"data": {"secret": "value"}}}
+        mock_get.side_effect = [
+            MagicMock(status_code=200),
+            forbidden_read,
+            revoked_token_lookup,
+            successful_retry,
+        ]
+
+        client = _OpenBaoClient(
+            url="https://bao.example:8200",
+            auth_method="approle",
+            role_id="role-id",
+            secret_id="secret-id",
+        )
+        try:
+            self.assertEqual(client.get_secret("key"), b"value")
+            self.assertEqual(mock_post.call_count, 2)
+            self.assertTrue(
+                mock_post.call_args_list[1]
+                .args[0]
+                .endswith("/v1/auth/token/renew-self")
+            )
+            self.assertEqual(mock_get.call_count, 4)
+            self.assertEqual(client.token, "token-b")
+        finally:
+            client.close()
+
+    @patch("requests.Session.get")
+    @patch("requests.Session.post")
+    def test_nested_approle_mount_login_url(self, mock_post, mock_get):
         response = MagicMock(status_code=200)
         response.json.return_value = {"auth": {"client_token": "token-a"}}
         mock_post.return_value = response
+        mock_get.return_value = MagicMock(status_code=200)
         client = _OpenBaoClient(
             url="https://bao.example:8200",
             auth_method="approle",
@@ -1366,7 +1627,12 @@ class TestOpenBaoKBM(unittest.TestCase):
         fallback_login = MagicMock(status_code=200)
         fallback_login.json.return_value = {"auth": {"client_token": "token-b"}}
         mock_post.side_effect = [initial_login, renewal_rejected, fallback_login]
-        mock_get.side_effect = [MagicMock(status_code=401), MagicMock(status_code=401)]
+        mock_get.side_effect = [
+            MagicMock(status_code=200),
+            MagicMock(status_code=401),
+            MagicMock(status_code=200),
+            MagicMock(status_code=200),
+        ]
         client = _OpenBaoClient(
             url="https://bao.example:8200",
             auth_method="approle",
@@ -1375,9 +1641,9 @@ class TestOpenBaoKBM(unittest.TestCase):
         )
         try:
             response = client._make_request("GET", "https://bao.example:8200/v1/key")
-            self.assertEqual(response.status_code, 401)
+            self.assertEqual(response.status_code, 200)
             self.assertEqual(mock_post.call_count, 3)
-            self.assertEqual(mock_get.call_count, 2)
+            self.assertEqual(mock_get.call_count, 4)
             self.assertEqual(
                 mock_post.call_args_list[1].args[0],
                 "https://bao.example:8200/v1/auth/token/renew-self",
@@ -1397,7 +1663,12 @@ class TestOpenBaoKBM(unittest.TestCase):
         fallback_login = MagicMock(status_code=200)
         fallback_login.json.return_value = {"auth": {"client_token": "token-b"}}
         mock_post.side_effect = [initial_login, renewal_rejected, fallback_login]
-        mock_get.side_effect = [MagicMock(status_code=401), MagicMock(status_code=200)]
+        mock_get.side_effect = [
+            MagicMock(status_code=200),
+            MagicMock(status_code=401),
+            MagicMock(status_code=200),
+            MagicMock(status_code=200),
+        ]
         with tempfile.NamedTemporaryFile("w", delete=False) as secret_file:
             secret_file.write("old-secret")
             path = secret_file.name
@@ -1466,7 +1737,11 @@ class TestOpenBaoKBM(unittest.TestCase):
         login_response = MagicMock(status_code=200)
         login_response.json.return_value = {"auth": {"client_token": "token-b"}}
         mock_post.return_value = login_response
-        mock_get.side_effect = [MagicMock(status_code=401), MagicMock(status_code=401)]
+        mock_get.side_effect = [
+            MagicMock(status_code=200),
+            MagicMock(status_code=401),
+            MagicMock(status_code=401),
+        ]
         client = _OpenBaoClient(
             url="https://bao.example:8200",
             auth_method="approle",
@@ -1479,7 +1754,7 @@ class TestOpenBaoKBM(unittest.TestCase):
             )
             self.assertEqual(response.status_code, 401)
             self.assertEqual(mock_post.call_count, 2)
-            self.assertEqual(mock_get.call_count, 2)
+            self.assertEqual(mock_get.call_count, 3)
         finally:
             client.close()
 
@@ -1556,6 +1831,8 @@ class TestOpenBaoKBM(unittest.TestCase):
         thread_state = threading.local()
 
         def get_secret_response(*args, **kwargs):
+            if args and str(args[0]).endswith("/v1/auth/token/lookup-self"):
+                return MagicMock(status_code=200)
             thread_state.request_count = getattr(thread_state, "request_count", 0) + 1
             with request_lock:
                 request_tokens.append(client.session.headers.get("X-Vault-Token"))
@@ -1585,7 +1862,7 @@ class TestOpenBaoKBM(unittest.TestCase):
                 results = list(executor.map(lambda _: worker(), range(4)))
             self.assertEqual(results, [b"value"] * 4)
             self.assertEqual(mock_post.call_count, 2)
-            self.assertEqual(mock_get.call_count, 8)
+            self.assertEqual(mock_get.call_count, 9)
             self.assertEqual(client.session.headers["X-Vault-Token"], "same-token")
             self.assertEqual(request_tokens, ["same-token"] * 8)
             self.assertEqual(sorted(request_counts), [1, 1, 1, 1, 2, 2, 2, 2])
@@ -1615,6 +1892,8 @@ class TestOpenBaoKBM(unittest.TestCase):
                 request_barrier = threading.Barrier(4)
 
                 def unauthorized_response(*args, **kwargs):
+                    if args and str(args[0]).endswith("/v1/auth/token/lookup-self"):
+                        return MagicMock(status_code=200)
                     request_barrier.wait(timeout=5)
                     return MagicMock(status_code=401)
 
@@ -1643,15 +1922,17 @@ class TestOpenBaoKBM(unittest.TestCase):
                     self.assertEqual(mock_post.call_count, expected_post_count)
                     self.assertEqual(client._reauth_generation, 1)
                     self.assertEqual(client._token_generation, 1)
-                    self.assertEqual(mock_get.call_count, 4)
+                    self.assertEqual(mock_get.call_count, 5)
                 finally:
                     client.close()
 
+    @patch("requests.Session.get")
     @patch("requests.Session.post")
-    def test_later_request_retries_after_failed_refresh(self, mock_post):
+    def test_later_request_retries_after_failed_refresh(self, mock_post, mock_get):
         login = MagicMock(status_code=200)
         login.json.return_value = {"auth": {"client_token": "token-a"}}
         mock_post.return_value = login
+        mock_get.return_value = MagicMock(status_code=200)
         client = _OpenBaoClient(
             url="https://bao.example:8200",
             auth_method="approle",
