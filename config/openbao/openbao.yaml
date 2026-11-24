@@ -14,14 +14,23 @@ BAO_AUTH_METHOD: "token"
 # BAO_TOKEN_FILE: ""
 
 # AppRole mode:
-# (set BAO_AUTH_METHOD to approle; all values below are optional in token mode)
+# For AppRole, set BAO_AUTH_METHOD to 'approle'; all values below are optional in 'token' mode.
+# Notes:
+#  - When BAO_TOKEN_RENEW_ON_AUTH_ERROR is true, the AppRole policy must grant read access to auth/token/lookup-self.
+#    This permission is not required when BAO_TOKEN_RENEW_ON_AUTH_ERROR is false.
+#  - OpenBao counts every client-token-authenticated API request (lookup-self after login, renew-self, secret requests, and retries) against token_num_uses.
+#    Use 0 (unlimited) or a limit that covers all requests.
 # BAO_ROLE_ID: ""
 # BAO_SECRET_ID: ""
 # BAO_SECRET_ID_FILE: "" # If both BAO_SECRET_ID and BAO_SECRET_ID_FILE are set, the file variable takes precedence
 # BAO_APPROLE_MOUNT: "approle"  # default: "approle"
-# BAO_TOKEN_RENEW_ON_401: true  # default: true
-# Environment overrides: BAO_AUTH_METHOD, BAO_ROLE_ID, BAO_SECRET_ID,
-# BAO_SECRET_ID_FILE, BAO_APPROLE_MOUNT, BAO_TOKEN_RENEW_ON_401.
+# BAO_TOKEN_RENEW_ON_AUTH_ERROR: true  # Re-authenticate on 401 or invalid-token 403; default: true
+# Deprecated:
+# BAO_TOKEN_RENEW_ON_401 is still accepted; and will be removed in the next major release.
+# Environment overrides:
+# BAO_AUTH_METHOD, BAO_ROLE_ID, BAO_SECRET_ID,
+# BAO_SECRET_ID_FILE, BAO_APPROLE_MOUNT, BAO_TOKEN_RENEW_ON_AUTH_ERROR,
+# BAO_TOKEN_RENEW_ON_401 (deprecated).
 
 # KV Secrets Engine
 # BAO_MOUNT_POINT: path where the KV engine is mounted (e.g., "secret", "kv")

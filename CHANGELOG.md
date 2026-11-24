@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows
   REST API versions per release) and `scripts/check_versions.sh`, which CI runs
   to keep the version, the pytools pins and the compatibility table in
   agreement.
+- Add `BAO_TOKEN_RENEW_ON_AUTH_ERROR` for OpenBao token re-authentication configuration. The existing `BAO_TOKEN_RENEW_ON_401` setting remains supported but is deprecated.
 
 ### Changed
 

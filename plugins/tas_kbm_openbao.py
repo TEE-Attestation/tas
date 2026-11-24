@@ -774,46 +774,101 @@ class _OpenBaoClient:
         if not isinstance(token, str) or not token.strip():
             raise OpenBaoResponseError()
 
-        self.token = token.strip()
+        new_token = token.strip()
+
+        if self.token_renew_on_401:
+            # When 403 re-authentication is enabled, AppRole policy must allow
+            # read access to lookup-self so valid permission failures remain
+            # distinguishable from revoked or invalid tokens. The check uses the
+            # new token directly so the shared session keeps the old token until
+            # the check passes.
+            lookup = self._execute_request(
+                "GET",
+                f"{self.url}/v1/auth/token/lookup-self",
+                headers={"X-Vault-Token": new_token},
+            )
+            if lookup.status_code in (429, 500, 502, 503, 504):
+                raise OpenBaoUnavailableError()
+            if lookup.status_code in (401, 403):
+                logger.error(
+                    "AppRole login succeeded but token lacks read permission for "
+                    "auth/token/lookup-self"
+                )
+                raise OpenBaoResponseError()
+            if lookup.status_code != 200:
+                raise OpenBaoResponseError()
+
+        self.token = new_token
         self.session.headers.update({"X-Vault-Token": self.token})
-        self._token_generation += (
-            1  # Increment token generation to indicate a new token has been obtained
-        )
+        # Increment token generation to indicate a new token has been obtained
+        self._token_generation += 1
+
+    def _should_reauthenticate(self, response: requests.Response) -> bool:
+        """Check whether a failed request indicates an invalid token, not missing permission."""
+        # Only authentication failures are eligible; any other response is final.
+        if response.status_code not in (401, 403):
+            return False
+
+        # A 401 means an unauthorized token; no further check is needed.
+        if response.status_code == 401:
+            return True
+
+        # A 403 can mean either a revoked/invalid token or a valid token without perms
+        #  Lookup-self distinguishes them:
+        # 200 means the token is valid, we will preserve the original 403.
+        # 401/403 means the token is invalid/revoked, we can try re-authentication.
+        lookup = self._execute_request("GET", f"{self.url}/v1/auth/token/lookup-self")
+        if lookup.status_code in (429, 500, 502, 503, 504):
+            raise OpenBaoUnavailableError()
+        if lookup.status_code not in (200, 401, 403):
+            raise OpenBaoResponseError()
+        return lookup.status_code in (401, 403)
 
     def _make_request(self, method: str, url: str, **kwargs: Any) -> requests.Response:
         token_generation = self._token_generation
         reauth_generation = self._reauth_generation
         response = self._execute_request(method, url, **kwargs)
 
-        if response.status_code == 401:
-            if (
-                self.auth_method == "approle" and self.token_renew_on_401
-            ):  # 401 reiceived, approle selected and token renewal on 401 is enabled, attempt to renew the token or re-login via approle and try again.
-                with self._reauth_lock:
-                    # Another request already refreshed the token successfully.
-                    if self._token_generation != token_generation:
-                        pass
-                    # Another request already tried and failed authentication, share the failure.
-                    elif self._reauth_generation != reauth_generation:
-                        error = self._last_reauth_error
-                        if error is not None:
-                            raise error
-                    else:
-                        try:
-                            if not self._renew_token():
-                                self._login_approle()
-                        except Exception as error:
-                            self._last_reauth_error = error
-                            raise
-                        else:
-                            self._last_reauth_error = None
-                        finally:
-                            self._reauth_generation += (
-                                1  # Publish reauthentication even when it fails
-                            )
-                response = self._execute_request(method, url, **kwargs)
+        if self.auth_method != "approle" or not self.token_renew_on_401:
+            return response
 
-        return response
+        # Reauthenticate when the token is invalid: any 401, or a 403 that lookup-self
+        # reports as invalid. A 403 from a valid token is returned unchanged.
+        should_reauthenticate = self._should_reauthenticate(response)
+        token_changed = self._token_generation != token_generation
+        is_auth_failure = response.status_code in (401, 403)
+
+        # Also retry an auth failure that started before another thread refreshed the
+        # token, since it may have been rejected by the old token. Successful responses
+        # are never retried, even if the token changed while in flight.
+        retry_needed = should_reauthenticate or (is_auth_failure and token_changed)
+        if not retry_needed:
+            return response
+
+        with self._reauth_lock:
+            # Another request already refreshed the token successfully.
+            if self._token_generation != token_generation:
+                pass
+            # Another request already tried and failed authentication, share the failure.
+            elif self._reauth_generation != reauth_generation:
+                error = self._last_reauth_error
+                if error is not None:
+                    raise error
+            else:
+                try:
+                    if not self._renew_token():
+                        self._login_approle()
+                except Exception as error:
+                    self._last_reauth_error = error
+                    raise
+                else:
+                    self._last_reauth_error = None
+                finally:
+                    self._reauth_generation += (
+                        1  # Publish reauthentication even when it fails
+                    )
+
+        return self._execute_request(method, url, **kwargs)
 
     def _renew_token(self) -> bool:
         response = self._execute_request("POST", f"{self.url}/v1/auth/token/renew-self")
@@ -856,7 +911,7 @@ class _OpenBaoClient:
         resp = self._make_request("GET", url)
 
         if resp.status_code == 404:
-            logger.error("Secret not found in OpenBao")
+            logger.debug("Secret not found in OpenBao for key_id: %s", key_id)
             raise _OpenBaoSecretNotFound("Secret not found")
         elif resp.status_code != 200:
             logger.error(
@@ -968,6 +1023,10 @@ class _OpenBaoClient:
             return self._read_secret(key_id)
         except _OpenBaoSecretNotFound:
             if not self.create_key_if_absent:
+                logger.warning(
+                    "OpenBao key not found and create_key_if_absent is disabled: %s",
+                    key_id,
+                )
                 raise
 
         secret = _secrets.token_urlsafe(32)
@@ -1161,11 +1220,17 @@ def kbm_open_client_connection(
             else:
                 secret_id_file = normalized
 
-    raw_renew = os.getenv("BAO_TOKEN_RENEW_ON_401")
+    raw_renew = os.getenv("BAO_TOKEN_RENEW_ON_AUTH_ERROR")
+    if raw_renew is None:
+        raw_renew = os.getenv("BAO_TOKEN_RENEW_ON_401")
+    if raw_renew is None:
+        raw_renew = cfg.get("BAO_TOKEN_RENEW_ON_AUTH_ERROR")
     if raw_renew is None:
         raw_renew = cfg.get("BAO_TOKEN_RENEW_ON_401")
     token_renew_on_401 = (
-        _parse_bool(raw_renew, "token_renew_on_401") if raw_renew is not None else True
+        _parse_bool(raw_renew, "token_renew_on_auth_error")
+        if raw_renew is not None
+        else True
     )
 
     raw_create_key = os.getenv("BAO_CREATE_KEY_IF_ABSENT")
