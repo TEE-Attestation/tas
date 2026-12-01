@@ -123,7 +123,8 @@ DEFAULT_MAX_GPU_EVIDENCE_ENTRIES = 16
 SEV_VCEK_KEY = "sev:vcek:{hwid}:{tcb}"
 SEV_CRL_KEY = "sev:crl:{family}"
 SEV_CRL_REFRESH_SECONDS = 48 * 60 * 60
-SEV_FAMILY_PROBE_ORDER = (sev.ProcType.GENOA, sev.ProcType.MILAN, sev.ProcType.TURIN)
+# Only version-2 reports (no CPUID) are probed.
+SEV_FAMILY_PROBE_ORDER = (sev.ProcType.GENOA, sev.ProcType.MILAN)
 
 
 def sev_tcb_tag(tcb) -> str:
@@ -152,17 +153,32 @@ def sev_processor_family(report, vcek=None):
     return None
 
 
-def sev_get_vcek(redis_client: redis.StrictRedis, report):
-    """Cached VCEK for the report's chip and reported TCB, or None."""
-    key = SEV_VCEK_KEY.format(
+def _vcek_key(report) -> str:
+    return SEV_VCEK_KEY.format(
         hwid=report.get_hwid(), tcb=sev_tcb_tag(report.reported_tcb)
     )
-    pem = redis_client.get(key)
-    if pem is None:
-        logger.info(f"VCEK not cached ({key})")
+
+
+def sev_get_vcek(redis_client: redis.StrictRedis, report):
+    """
+    Cached VCEK for the report's chip and reported TCB, or None.
+
+    An entry that cannot be read (wrong Redis type, not a certificate) is
+    dropped and treated as a miss, so a corrupt entry heals on the next request.
+    """
+    key = _vcek_key(report)
+    try:
+        pem = redis_client.get(key)
+        if pem is None:
+            logger.info(f"VCEK not cached ({key})")
+            return None
+        vcek = x509.load_pem_x509_certificate(_as_bytes(pem))
+    except (ValueError, redis.ResponseError) as e:
+        logger.warning(f"Dropping unreadable cached VCEK ({key}): {e}")
+        redis_client.delete(key)
         return None
     logger.info(f"Using cached VCEK ({key})")
-    return x509.load_pem_x509_certificate(_as_bytes(pem))
+    return vcek
 
 
 def sev_store_vcek(redis_client: redis.StrictRedis, report, vcek) -> None:
@@ -170,12 +186,11 @@ def sev_store_vcek(redis_client: redis.StrictRedis, report, vcek) -> None:
     Cache the VCEK. A platform has a single reported TCB at a time, so entries
     for the same chip at other TCBs are dropped rather than accumulated.
     """
-    hwid = report.get_hwid()
-    key = SEV_VCEK_KEY.format(hwid=hwid, tcb=sev_tcb_tag(report.reported_tcb))
+    key = _vcek_key(report)
     stale = [
         k
         for k in redis_client.scan_iter(
-            match=SEV_VCEK_KEY.format(hwid=hwid, tcb="*"), count=100
+            match=SEV_VCEK_KEY.format(hwid=report.get_hwid(), tcb="*"), count=100
         )
         if k != key
     ]
@@ -209,58 +224,83 @@ def sev_fetch_vcek_kds(report, family=None):
     )
 
 
+def _load_cached_crl(redis_client, key):
+    """(crl, fetched_at) from the cache; (None, None) if absent or unreadable (then dropped)."""
+    try:
+        cached = redis_client.hgetall(key)
+        if not cached or "pem" not in cached:
+            if cached:
+                raise ValueError("no 'pem' field")
+            return None, None
+        crl = x509.load_pem_x509_crl(_as_bytes(cached["pem"]))
+    except (ValueError, redis.ResponseError) as e:
+        logger.warning(f"Dropping unreadable cached CRL ({key}): {e}")
+        redis_client.delete(key)
+        return None, None
+    fetched_at = None
+    try:
+        fetched_at = datetime.datetime.fromisoformat(_as_str(cached["fetched_at"]))
+        if fetched_at.tzinfo is None:
+            fetched_at = None  # unknown provenance: refresh
+    except (KeyError, ValueError, TypeError):
+        pass
+    return crl, fetched_at
+
+
 def sev_get_crl(redis_client: redis.StrictRedis, family):
     """
     Current CRL for the processor family.
 
     The cached CRL is used unless it was fetched more than
     SEV_CRL_REFRESH_SECONDS ago or is past its next_update; then the KDS is
-    asked and the result cached. If the KDS is unreachable, a cached CRL that is
-    still within its validity period is used; an expired one is not.
+    asked and the result cached once its signature by the family's AMD ARK
+    has been checked. If the KDS is unreachable, a cached CRL that is still
+    within its validity period is used; an expired one is not.
     """
-    key = SEV_CRL_KEY.format(family=family.to_kds_url())
+    name = family.to_kds_url()
+    key = SEV_CRL_KEY.format(family=name)
     now = datetime.datetime.now(datetime.timezone.utc)
-    cached = redis_client.hgetall(key)
-    crl = x509.load_pem_x509_crl(_as_bytes(cached["pem"])) if cached else None
+    crl, fetched_at = _load_cached_crl(redis_client, key)
     valid = crl is not None and not (
         crl.next_update_utc is not None and now > crl.next_update_utc
-    )
-    fetched_at = (
-        datetime.datetime.fromisoformat(_as_str(cached["fetched_at"]))
-        if cached and "fetched_at" in cached
-        else None
     )
     if (
         valid
         and fetched_at is not None
-        and (now - fetched_at).total_seconds() < (SEV_CRL_REFRESH_SECONDS)
+        and (now - fetched_at).total_seconds() < SEV_CRL_REFRESH_SECONDS
     ):
-        logger.info(f"Using cached {family.to_kds_url()} CRL ({key})")
+        logger.info(f"Using cached {name} CRL ({key})")
         return crl
 
-    try:
-        crl = sev.fetch.request_crl_kds(family, sev.Endorsement.VCEK)
-    except Exception as e:
+    def unavailable(error):
         if valid:
             logger.warning(
-                f"AMD KDS unreachable ({e}); using the cached {family.to_kds_url()} CRL, "
+                f"AMD KDS unavailable ({error}); using the cached {name} CRL, "
                 f"valid until {crl.next_update_utc:%Y-%m-%d}"
             )
             return crl
         raise RuntimeError(
-            f"No current {family.to_kds_url()} CRL: cache "
+            f"No current {name} CRL: cache "
             f"{'expired' if crl is not None else 'empty'} and the AMD KDS is "
-            f"unreachable ({e})"
-        ) from e
+            f"unavailable ({error})"
+        )
+
+    try:
+        fresh = sev.fetch.request_crl_kds(family, sev.Endorsement.VCEK)
+    except Exception as e:
+        return unavailable(e)
+    if not sev.verify_crl(fresh, sev.builtin_ark(family).public_key()):
+        # not cached: a CRL not signed by the ARK is useless and would fail verification
+        return unavailable("the KDS served a CRL that is not signed by the AMD ARK")
     redis_client.hset(
         key,
         mapping={
-            "pem": crl.public_bytes(serialization.Encoding.PEM).decode(),
+            "pem": fresh.public_bytes(serialization.Encoding.PEM).decode(),
             "fetched_at": now.isoformat(),
         },
     )
-    logger.info(f"Cached {family.to_kds_url()} CRL ({key})")
-    return crl
+    logger.info(f"Cached {name} CRL ({key})")
+    return fresh
 
 
 def _as_bytes(value) -> bytes:
@@ -816,10 +856,9 @@ def sev_vm_verify(
     if not decoded_evidence:
         return False, "Decoded TEE evidence is empty"
 
-    report = sev.AttestationReport.unpack(decoded_evidence)
-
-    # VCEK and CRL from the cache or the AMD KDS; ARK/ASK are built into sev_pytools
+    # Report, VCEK and CRL; ARK/ASK are built into sev_pytools
     try:
+        report = sev.AttestationReport.unpack(decoded_evidence)
         vcek = sev_get_vcek(redis_client, report)
         family = sev_processor_family(report, vcek)
         fetched = vcek is None
@@ -842,25 +881,31 @@ def sev_vm_verify(
     try:
         policy = sev.AttestationPolicy(policy_json)
         logger.debug("Starting sev_pytools attestation verification")
-        sev.verify.cert_verify_attestation_report(report, {"vcek": vcek}, crl)
+        try:
+            sev.verify.cert_verify_attestation_report(report, {"vcek": vcek}, crl)
+        except ValueError:
+            if fetched:
+                raise
+            # A cached VCEK that does not verify this report: ask the KDS once. If it
+            # returns the same certificate the report is at fault and the cache is
+            # kept; only a different certificate replaces the entry (after verifying).
+            logger.warning("Cached VCEK failed verification; re-checking with the KDS")
+            fresh, family = sev_fetch_vcek_kds(report, family)
+            if fresh.public_bytes(serialization.Encoding.DER) == vcek.public_bytes(
+                serialization.Encoding.DER
+            ):
+                raise
+            vcek, fetched = fresh, True
+            sev.verify.cert_verify_attestation_report(report, {"vcek": vcek}, crl)
         if fetched:  # cache a VCEK only once it has verified a report from its chip
             try:
                 sev_store_vcek(redis_client, report, vcek)
             except Exception as e:  # a cache failure must not fail the attestation
                 logger.warning(f"Failed to cache the VCEK: {e}")
-        verified = sev.verify.policy_verify_attestation_report(
-            report, policy, report_data
-        )
-        logger.debug("Completed sev_pytools attestation verification")
-
-        if verified:
-            logger.info("AMD SEV-SNP evidence verification successful")
-            log_function_exit("sev_vm_verify", "success")
-            return True, None
-        else:
-            logger.error("AMD SEV-SNP evidence verification failed")
-            log_function_exit("sev_vm_verify", "failure")
-            return False, "Attestation verification failed"
+        sev.verify.policy_verify_attestation_report(report, policy, report_data)
+        logger.info("AMD SEV-SNP evidence verification successful")
+        log_function_exit("sev_vm_verify", "success")
+        return True, None
 
     except Exception as e:
         logger.error(f"Exception during attestation verification: {e}")

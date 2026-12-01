@@ -16,6 +16,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
+import redis
 import sev_pytools as sev
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -37,6 +38,13 @@ TURIN_HWID = bytes(range(1, 9))  # 8 bytes, zero-padded in the report
 POLICY = {"metadata": {"name": "test", "version": "1"}, "validation_rules": {}}
 
 
+@pytest.fixture(autouse=True)
+def _crls_signed_by_test_keys():
+    """Test CRLs are signed by throwaway keys; the ARK check is exercised on its own."""
+    with patch("sev_pytools.verify_crl", return_value=True):
+        yield
+
+
 class FakeRedis:
     """The subset of redis.StrictRedis(decode_responses=True) the cache uses."""
 
@@ -44,6 +52,10 @@ class FakeRedis:
         self.strings, self.hashes = {}, {}
 
     def get(self, key):
+        if key in self.hashes:
+            raise redis.ResponseError(
+                "WRONGTYPE Operation against a key holding the wrong kind of value"
+            )
         return self.strings.get(key)
 
     def set(self, key, value):
@@ -62,6 +74,10 @@ class FakeRedis:
                 yield key
 
     def hgetall(self, key):
+        if key in self.strings:
+            raise redis.ResponseError(
+                "WRONGTYPE Operation against a key holding the wrong kind of value"
+            )
         return dict(self.hashes.get(key, {}))
 
     def hset(self, key, mapping):
@@ -159,6 +175,17 @@ def test_family_of_v2_report_comes_from_the_vcek_issuer_or_is_unknown():
     assert cc.call_args.args[0] == {"vcek": vcek}
 
 
+def test_family_of_unknown_cpuid_model_falls_back_like_v2(caplog):
+    unknown = _report(family=0x19, model=0x50)  # CPUID present but not in the table
+    assert sev_processor_family(unknown) is None
+    assert "Unknown processor type" in caplog.text
+    with (
+        patch("sev_pytools.complete_certificates", return_value={"ark": "ark"}),
+        patch("sev_pytools.builtin_family_of_ark", return_value="Genoa"),
+    ):
+        assert sev_processor_family(unknown, _cert()) is sev.ProcType.GENOA
+
+
 # --------------------------------------------------------------------------- #
 # VCEK cache
 # --------------------------------------------------------------------------- #
@@ -192,6 +219,17 @@ def test_turin_vcek_key_uses_8_byte_chip_id_and_fmc():
     assert list(r.strings) == [f"sev:vcek:{TURIN_HWID.hex()}:1.3.3.7.102"]
 
 
+def test_unreadable_cached_vcek_is_dropped_and_treated_as_a_miss(caplog):
+    r, report = FakeRedis(), _report()
+    key = f"sev:vcek:{GENOA_HWID.hex()}:9.0.23.72"
+    r.strings[key] = "not a certificate"
+    assert sev_get_vcek(r, report) is None
+    assert key not in r.strings and "Dropping unreadable cached VCEK" in caplog.text
+    r.hashes[key] = {"pem": "wrong type"}  # WRONGTYPE from Redis
+    assert sev_get_vcek(r, report) is None
+    assert key not in r.hashes
+
+
 # --------------------------------------------------------------------------- #
 # KDS fetch with family probing
 # --------------------------------------------------------------------------- #
@@ -219,9 +257,7 @@ def test_fetch_vcek_probes_families_for_v2_reports():
     assert m.call_args.args[0] is sev.ProcType.TURIN
 
     with patch("sev_pytools.fetch.request_vcek_kds", side_effect=Exception("HTTP 404")):
-        with pytest.raises(
-            RuntimeError, match="Genoa: HTTP 404; Milan: HTTP 404; Turin: HTTP 404"
-        ):
+        with pytest.raises(RuntimeError, match="Genoa: HTTP 404; Milan: HTTP 404\\)"):
             sev_fetch_vcek_kds(v2)
 
 
@@ -274,6 +310,46 @@ def test_crl_when_kds_is_down(caplog):
         ).decode()
         with pytest.raises(RuntimeError, match="cache expired"):
             sev_get_crl(r, sev.ProcType.GENOA)
+    assert r.strings == {}  # nothing but certificates is ever written
+
+
+def test_unreadable_or_partial_cached_crl_is_refreshed(caplog):
+    r = FakeRedis()
+    with patch("sev_pytools.fetch.request_crl_kds", return_value=FRESH_CRL) as kds:
+        r.hashes["sev:crl:Genoa"] = {"pem": "garbage", "fetched_at": "x"}
+        assert sev_get_crl(r, sev.ProcType.GENOA) == FRESH_CRL
+        assert "Dropping unreadable cached CRL" in caplog.text
+        # hash without the fields we write (e.g. hand-edited): refreshed, not an error
+        r.hashes["sev:crl:Genoa"] = {"other": "x"}
+        sev_get_crl(r, sev.ProcType.GENOA)
+        r.hashes["sev:crl:Genoa"] = {
+            "pem": FRESH_CRL.public_bytes(serialization.Encoding.PEM).decode()
+        }  # no fetched_at
+        sev_get_crl(r, sev.ProcType.GENOA)
+        r.strings["sev:crl:Genoa"] = "a string, not a hash"  # WRONGTYPE
+        del r.hashes["sev:crl:Genoa"]
+        sev_get_crl(r, sev.ProcType.GENOA)
+        assert kds.call_count == 4
+        assert "fetched_at" in r.hashes["sev:crl:Genoa"]
+
+
+def test_crl_not_signed_by_the_amd_ark_is_not_cached():
+    r = FakeRedis()
+    with (
+        patch("sev_pytools.fetch.request_crl_kds", return_value=FRESH_CRL),
+        patch("sev_pytools.verify_crl", return_value=False) as check,
+    ):
+        with pytest.raises(RuntimeError, match="not signed by the AMD ARK"):
+            sev_get_crl(r, sev.ProcType.GENOA)
+    assert "sev:crl:Genoa" not in r.hashes
+    assert check.call_args.args[0] is FRESH_CRL
+    # the real check (via the certs module, untouched by the autouse stub) rejects
+    # a CRL signed by a test key
+    from sev_pytools.certs import verify_crl
+
+    assert (
+        verify_crl(FRESH_CRL, sev.builtin_ark(sev.ProcType.GENOA).public_key()) is False
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -334,3 +410,62 @@ def test_sev_vm_verify_reports_certificate_failures():
     assert error.startswith(
         "Verification error: Unable to fetch the VCEK from the AMD KDS"
     )
+
+
+def test_sev_vm_verify_rejects_malformed_evidence_without_raising():
+    ok, error = sev_vm_verify(FakeRedis(), "nonce", b"\x00" * 100, POLICY)
+    assert ok is False
+    assert error.startswith("Verification error: Invalid attestation report length")
+
+
+def _cached_vcek_setup(r, report, cached):
+    r.strings[f"sev:vcek:{GENOA_HWID.hex()}:9.0.23.72"] = cached.public_bytes(
+        serialization.Encoding.PEM
+    ).decode()
+
+
+def test_sev_vm_verify_replaces_a_cached_vcek_the_kds_disagrees_with():
+    r, report, cached, fresh = FakeRedis(), _report(), _cert(), _cert()
+    _cached_vcek_setup(r, report, cached)
+
+    def cert_verify(report, certificates, crl):
+        if certificates["vcek"] == cached:
+            raise ValueError("The attestation report failed verification")
+        return True
+
+    with (
+        patch("sev_pytools.fetch.request_vcek_kds", return_value=fresh) as kds,
+        patch("sev_pytools.fetch.request_crl_kds", return_value=FRESH_CRL),
+        patch(
+            "sev_pytools.verify.cert_verify_attestation_report", side_effect=cert_verify
+        ),
+        patch("sev_pytools.verify.policy_verify_attestation_report", return_value=True),
+    ):
+        assert sev_vm_verify(r, "nonce", report.to_bytes(), POLICY) == (True, None)
+    kds.assert_called_once()
+    assert sev_get_vcek(r, report) == fresh  # healed
+
+
+def test_sev_vm_verify_keeps_a_cached_vcek_the_kds_confirms():
+    # a bad report for a known chip: the KDS returns the very same VCEK, so the
+    # report is at fault and the cache entry survives
+    r, report, cached = FakeRedis(), _report(), _cert()
+    _cached_vcek_setup(r, report, cached)
+    with (
+        patch("sev_pytools.fetch.request_vcek_kds", return_value=cached) as kds,
+        patch("sev_pytools.fetch.request_crl_kds", return_value=FRESH_CRL),
+        patch(
+            "sev_pytools.verify.cert_verify_attestation_report",
+            side_effect=ValueError("The attestation report failed verification"),
+        ) as cert_verify,
+        patch("sev_pytools.verify.policy_verify_attestation_report") as policy_verify,
+    ):
+        ok, error = sev_vm_verify(r, "nonce", report.to_bytes(), POLICY)
+    assert (ok, error) == (
+        False,
+        "Verification error: The attestation report failed verification",
+    )
+    kds.assert_called_once()
+    assert cert_verify.call_count == 1  # not re-verified with the same certificate
+    assert sev_get_vcek(r, report) == cached
+    policy_verify.assert_not_called()
