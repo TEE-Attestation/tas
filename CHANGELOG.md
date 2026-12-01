@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- README no longer opens with the experimental-software notice, and its
+  Upcoming Changes section is gone; the `/policy/v0/*` deprecation is still
+  documented in the API table.
+
 ## [1.0.0] - 2026-12-01
 
 First tagged release of the TEE Attestation Service. Released together with

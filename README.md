@@ -1,5 +1,3 @@
-> ### This software is experimental and upcoming changes will break existing implementations. See [Upcoming Changes](#upcoming-changes) for more details.
-
 # TEE Attestation Service (TAS)
 
 A simple and secure service for Trusted Execution Environment (TEE) attestation, including key distribution, customisable policies and logging.
@@ -15,7 +13,6 @@ A simple and secure service for Trusted Execution Environment (TEE) attestation,
 - [API Documentation](#api-documentation)
 - [KBM Plugins](#kbm-plugins)
 - [Development](#development)
-- [Upcoming Changes](#upcoming-changes)
 - [Contributing](#contributing)
 - [Troubleshooting](#troubleshooting)
 
@@ -881,10 +878,6 @@ python -m pytest tests/test_policy_helper.py -v
 # Run with coverage
 python -m pytest tests/ --cov=tas --cov-report=html
 ```
-
-## Upcoming Changes
- - Policy identifier changes
- - **Removal of deprecated `/policy/v0/*` endpoints** (31 March 2026) — migrate to `/management/policy/v0/*`
 
 ## Contributing
 
