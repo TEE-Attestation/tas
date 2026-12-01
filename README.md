@@ -46,16 +46,17 @@ source venv/bin/activate
 
 ### 2. Install dependencies
 ```bash
-git clone https://github.com/TEE-Attestation/sev_pytools.git
+# The pytools are released in lock-step with TAS: install the tags matching this release
+git clone --branch v1.0.0 https://github.com/TEE-Attestation/sev_pytools.git
 cd sev_pytools
 pip install .
 cd ..
-git clone https://github.com/TEE-Attestation/tdx_pytools.git
+git clone --branch v1.0.0 https://github.com/TEE-Attestation/tdx_pytools.git
 cd tdx_pytools
 pip install .
 cd ..
 # Optional: install nvidia_pytools for NVIDIA GPU attestation
-git clone https://github.com/TEE-Attestation/nvidia_pytools.git
+git clone --branch v1.0.0 https://github.com/TEE-Attestation/nvidia_pytools.git
 cd nvidia_pytools
 pip install .
 cd ..
@@ -344,20 +345,21 @@ source venv/bin/activate
 # Install TAS dependencies
 pip install -r requirements.txt
 
-# Install sev_pytools (required for AMD SEV-SNP support)
-git clone https://github.com/TEE-Attestation/sev_pytools.git
+# Install sev_pytools (required for AMD SEV-SNP support); the pytools are released
+# in lock-step with TAS, so install the tags matching this release
+git clone --branch v1.0.0 https://github.com/TEE-Attestation/sev_pytools.git
 cd sev_pytools
 pip install .
 cd ..
 
 # Install tdx_pytools (required for Intel TDX support)
-git clone https://github.com/TEE-Attestation/tdx_pytools.git
+git clone --branch v1.0.0 https://github.com/TEE-Attestation/tdx_pytools.git
 cd tdx_pytools
 pip install .
 cd ..
 
 # Install nvidia_pytools (optional, required only for NVIDIA GPU attestation)
-git clone https://github.com/TEE-Attestation/nvidia_pytools.git
+git clone --branch v1.0.0 https://github.com/TEE-Attestation/nvidia_pytools.git
 cd nvidia_pytools
 pip install .
 cd ..
@@ -546,7 +548,7 @@ export TAS_OVERRIDE__logging__file="/var/log/tas.log"
 curl -H "X-API-KEY: your-api-key" http://localhost:5000/version
 
 # Expected response:
-# {"version": "0.1.0"}
+# {"version": "1.0.0"}
 ```
 
 ## API Documentation

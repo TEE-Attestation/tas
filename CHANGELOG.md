@@ -1,0 +1,80 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [1.0.0] - 2026-12-01
+
+First tagged release of the TEE Attestation Service. Released together with
+`sev_pytools`, `tdx_pytools`, `nvidia_pytools`, `tas_agent` and
+`tas_policy_cli` 1.0.0; TAS installs the pytools at their `v1.0.0` tags.
+Everything below is what this version ships; earlier builds were only ever
+deployed from `main`.
+
+### Added
+- Attestation of AMD SEV-SNP guests (Milan, Genoa incl. Bergamo/Siena, and
+  Turin) and Intel TDX guests, with optional NVIDIA GPU attestation bound to
+  the CPU evidence (NRAS remote mode or local verification against RIM
+  collateral). Secrets are released only after the evidence satisfies the
+  requested policy, and the client's wrapping key must be bound into the
+  report data.
+- Client API (`X-API-KEY`): `/kb/v0/get_nonce`, `/kb/v0/get_secret`,
+  `/version`. Nonces are single-use (atomic `GETDEL`, Redis 6.2+) and
+  namespaced; client routes are rate limited (`TAS_CLIENT_RATE_LIMIT`), with
+  an optional ephemeral Redis for nonces and counters.
+- Management API (`X-MANAGEMENT-API-KEY`, separate from the client key):
+  `/management/policy/v0/{store,get,list,delete}`. Policies carry
+  `metadata.policy_type`, `policy_id` and `key_id`; a requested policy must
+  match the attestation's TEE type, and a fetched policy is bound to the id it
+  was requested under.
+- Signed policies (RFC 8785 JSON canonicalisation, signature over the whole
+  document, trusted-key store) with `TAS_ENFORCE_SIGNED_POLICIES` to relax
+  for development.
+- Policy storage backends: Redis (default) or PostgreSQL
+  (`TAS_POLICY_BACKEND`), and optional rollback protection for policies backed
+  by `etcd` (`TAS_POLICY_AUTHORIZATION`).
+- Certificate issuance flow (`TAS_CERTIFY_ENABLED`): CSR-based X.509 issuance
+  for attested guests, governed by certify-policies and domain-policies.
+- Key Broker Module plugins: KMIP (JSON), Thales CipherTrust Manager,
+  OpenBao (AppRole, optional key auto-creation with KV v2 CAS) and a mock
+  plugin (file or SQLite) for development.
+- TAS-attestation endpoint `POST /attest/v0/report`: the attestation report of
+  the confidential VM running TAS, bound to the caller's nonce and to TAS's
+  TLS certificate, so operators can verify a TAS instance with
+  `sev-verify-tas` before trusting it. Globally rate limited
+  (`TAS_ATTEST_RATE_LIMIT`, default 2 per minute); optionally gated by the
+  management key.
+- SEV-SNP certificate handling: processor family detected from the report
+  (CPUID, or the VCEK issuer / AMD KDS for version-2 reports); AMD root and
+  intermediate certificates come from `sev_pytools` and are pinned; Redis
+  caches one VCEK per chip (`sev:vcek:*`) and one CRL per family
+  (`sev:crl:*`), refreshed after 48 hours or at `next_update`, with a
+  self-healing cache and ARK-checked CRLs.
+- Redis persistence configured at startup, Redis AUTH, request size cap
+  (2 MB), configurable trust of `X-Forwarded-For`.
+- `scripts/quickrun.sh` for a self-contained local instance (venv, keys,
+  optional TLS, mock KBM, systemd service).
+- OpenAPI specification (`docs/openapi.yaml`/`.json`), configuration
+  reference (`docs/CONFIG.md`), policy guide (`docs/POLICY.md`), storage
+  operations guide, strict typing configuration, CI on Python 3.10-3.14.
+
+### Changed
+- Python 3.10 or later is required.
+- The `/policy/v0/*` routes are deprecated in favour of
+  `/management/policy/v0/*`.
+
+### Removed
+- Per-chip ARK/ASK/VCEK caching under `certs:*` and per-chip CRLs under
+  `crl:*`: these keys are no longer read and can be deleted (see
+  `docs/STORAGE_OPERATIONS.md`).
+
+### Upgrade notes
+- Install the pytools at `v1.0.0` (see README); TAS no longer tracks their
+  `main` branches.
+- Redis 6.2 or later is required.
+- With `TAS_POLICY_BACKEND=postgres`, apply `db/postgresql/schema_v1.sql`.
+- TAS needs outbound HTTPS to the AMD KDS and Intel PCS (set `https_proxy` if
+  your network requires a proxy).
