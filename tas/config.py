@@ -30,7 +30,7 @@ class BaseConfig:
     MAX_CONTENT_LENGTH = 2 * 1024 * 1024  # 2 MB
 
     # TAS specifics
-    TAS_VERSION = "0.1.0"
+    TAS_VERSION = "1.0.0"
     TAS_API_KEY = ""
     TAS_API_KEY_MIN_LENGTH = 64
     TAS_MANAGEMENT_API_KEY = ""

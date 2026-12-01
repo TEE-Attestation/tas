@@ -125,7 +125,7 @@ Stored in Flask's config; set directly via env without prefix:
 
 | Key | Type | Default | Required | Description |
 |-----|------|---------|----------|-------------|
-| TAS_VERSION | str | `"0.1.0"` | No | Application version string returned by the `/version` endpoint. |
+| TAS_VERSION | str | `"1.0.0"` | No | Application version string returned by the `/version` endpoint. |
 | TAS_API_KEY | str | `""` | **Yes** | Shared secret used to authenticate every API request. Must be at least `TAS_API_KEY_MIN_LENGTH` characters long. |
 | TAS_API_KEY_MIN_LENGTH | int | `64` | No | Minimum number of characters required for `TAS_API_KEY`. The application refuses to start if the API key is shorter than this value. |
 | TAS_MANAGEMENT_API_KEY | str | `""` | **Yes** | Shared secret used to authenticate management API requests (policy CRUD). Must be at least `TAS_MANAGEMENT_API_KEY_MIN_LENGTH` characters long. Sent via the `X-MANAGEMENT-API-KEY` header. |

@@ -22,6 +22,8 @@ QUICKRUN_DIR="${SCRIPT_DIR}/.quickrun"
 VENV_DIR="${QUICKRUN_DIR}/venv"
 BUILD_CONF="${QUICKRUN_DIR}/build.conf"   # persists build choices for 'run'
 SERVICE_NAME="tas-quickrun"
+# The pytools are released in lock-step with TAS; this is the tag quickrun installs.
+PYTOOLS_VERSION="${PYTOOLS_VERSION:-v1.0.0}"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 
 # ── Logging ───────────────────────────────────────────────────────────────
@@ -176,9 +178,9 @@ _git_clone() {
     local proxy=${3:-}
 
     if [[ -n "${proxy}" ]]; then
-        git -c http.proxy="${proxy}" clone "${url}" "${dest}"
+        git -c http.proxy="${proxy}" clone --depth 1 --branch "${PYTOOLS_VERSION}" "${url}" "${dest}"
     else
-        git clone "${url}" "${dest}"
+        git clone --depth 1 --branch "${PYTOOLS_VERSION}" "${url}" "${dest}"
     fi
 }
 

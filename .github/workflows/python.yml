@@ -58,11 +58,12 @@ jobs:
           fi
           
           pip install --upgrade pip
-          git clone https://github.com/TEE-Attestation/sev_pytools.git "$RUNNER_TEMP/sev_pytools"
+          # The pytools are released in lock-step with TAS; install the matching tags.
+          git clone --depth 1 --branch v1.0.0 https://github.com/TEE-Attestation/sev_pytools.git "$RUNNER_TEMP/sev_pytools"
           pip install "$RUNNER_TEMP/sev_pytools"
-          git clone https://github.com/TEE-Attestation/tdx_pytools.git "$RUNNER_TEMP/tdx_pytools"
+          git clone --depth 1 --branch v1.0.0 https://github.com/TEE-Attestation/tdx_pytools.git "$RUNNER_TEMP/tdx_pytools"
           pip install "$RUNNER_TEMP/tdx_pytools"
-          git clone https://github.com/TEE-Attestation/nvidia_pytools.git "$RUNNER_TEMP/nvidia_pytools"
+          git clone --depth 1 --branch v1.0.0 https://github.com/TEE-Attestation/nvidia_pytools.git "$RUNNER_TEMP/nvidia_pytools"
           pip install "$RUNNER_TEMP/nvidia_pytools"
           # Install the dependencies shared by TAS and its plugins.
           pip install -r requirements.txt
