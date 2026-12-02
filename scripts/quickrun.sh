@@ -22,7 +22,7 @@ QUICKRUN_DIR="${SCRIPT_DIR}/.quickrun"
 VENV_DIR="${QUICKRUN_DIR}/venv"
 BUILD_CONF="${QUICKRUN_DIR}/build.conf"   # persists build choices for 'run'
 SERVICE_NAME="tas-quickrun"
-# The pytools are released in lock-step with TAS; this is the tag quickrun installs.
+# The pytools tag this release is tested with (docs/COMPATIBILITY.md).
 PYTOOLS_VERSION="${PYTOOLS_VERSION:-v1.0.0}"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 

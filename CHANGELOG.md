@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `RELEASING.md` (release checklist), `docs/COMPATIBILITY.md` (pytools pins and
+  REST API versions per release) and `scripts/check_versions.sh`, which CI runs
+  to keep the version, the pytools pins and the compatibility table in
+  agreement.
+
 ### Changed
 
 - README no longer opens with the experimental-software notice, and its
