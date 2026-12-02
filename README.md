@@ -43,7 +43,7 @@ source venv/bin/activate
 
 ### 2. Install dependencies
 ```bash
-# The pytools are released in lock-step with TAS: install the tags matching this release
+# Install the pytools at the tags this release is tested with (see docs/COMPATIBILITY.md)
 git clone --branch v1.0.0 https://github.com/TEE-Attestation/sev_pytools.git
 cd sev_pytools
 pip install .
@@ -304,6 +304,8 @@ sudo bash ./quickrun.sh uninstall
 - **Python** (>= 3.10)
 - **Redis** (>= 6.2)
 
+The pytools, agent and policy CLI versions each TAS release works with are listed in [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
+
 ### Verify Prerequisites
 
 ```bash
@@ -342,8 +344,8 @@ source venv/bin/activate
 # Install TAS dependencies
 pip install -r requirements.txt
 
-# Install sev_pytools (required for AMD SEV-SNP support); the pytools are released
-# in lock-step with TAS, so install the tags matching this release
+# Install sev_pytools (required for AMD SEV-SNP support) at the tag this release
+# is tested with (see docs/COMPATIBILITY.md)
 git clone --branch v1.0.0 https://github.com/TEE-Attestation/sev_pytools.git
 cd sev_pytools
 pip install .
@@ -881,7 +883,7 @@ python -m pytest tests/ --cov=tas --cov-report=html
 
 ## Contributing
 
-Contributing to the project is simple! Just send a pull request through GitHub. For detailed instructions on formatting your changes and following our contribution guidelines, take a look at the [CONTRIBUTING](./CONTRIBUTING.md) file.
+Contributing to the project is simple! Just send a pull request through GitHub. For detailed instructions on formatting your changes and following our contribution guidelines, take a look at the [CONTRIBUTING](./CONTRIBUTING.md) file. Releases are cut by maintainers as described in [RELEASING.md](./RELEASING.md).
 
 ## Troubleshooting
 

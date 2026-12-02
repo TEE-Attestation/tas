@@ -7,8 +7,16 @@ on:
   pull_request:
   push:
     branches: [main]
+    tags: ["v*"]
 
 jobs:
+  versions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check version and pytools pins agree everywhere
+        run: bash scripts/check_versions.sh
+
   build:
     runs-on: ubuntu-latest
     strategy:
@@ -58,7 +66,7 @@ jobs:
           fi
           
           pip install --upgrade pip
-          # The pytools are released in lock-step with TAS; install the matching tags.
+          # Install the pytools at the tags this release is tested with (docs/COMPATIBILITY.md).
           git clone --depth 1 --branch v1.0.0 https://github.com/TEE-Attestation/sev_pytools.git "$RUNNER_TEMP/sev_pytools"
           pip install "$RUNNER_TEMP/sev_pytools"
           git clone --depth 1 --branch v1.0.0 https://github.com/TEE-Attestation/tdx_pytools.git "$RUNNER_TEMP/tdx_pytools"
