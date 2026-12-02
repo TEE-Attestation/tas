@@ -7,10 +7,14 @@
 # This file is part of the TEE Attestation Service.
 #
 
+import base64
 import json
 import os
 
 import pytest
+import rfc8785
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from flask import Flask
 
 from tas.auth import init_client_auth, init_management_auth
@@ -115,6 +119,53 @@ class TestManagementStorePolicy:
         assert resp.status_code == 201
         data = resp.get_json()
         assert "stored successfully" in data["message"]
+
+    @pytest.mark.parametrize(
+        ("salt_length", "tampered", "expected_status"),
+        [
+            # Cover the CLI's digest-length salt and the demo signer's maximum salt.
+            pytest.param(hashes.SHA384().digest_size, False, 201, id="digest-salt"),
+            pytest.param(padding.PSS.MAX_LENGTH, False, 201, id="maximum-salt"),
+            pytest.param(hashes.SHA384().digest_size, True, 400, id="tampered"),
+        ],
+    )
+    def test_store_pss_signed_policy(
+        self, app, client, mgmt_headers, salt_length, tampered, expected_status
+    ):
+        private_key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+        policy = json.loads(json.dumps(VALID_POLICY_PAYLOAD))
+        signature = private_key.sign(
+            rfc8785.dumps(policy),
+            padding.PSS(
+                mgf=padding.MGF1(hashes.SHA384()),
+                salt_length=salt_length,
+            ),
+            hashes.SHA384(),
+        )
+        policy["signature"] = {
+            "algorithm": "SHA384",
+            "padding": "PSS",
+            "value": base64.b64encode(signature).decode("ascii"),
+        }
+        if tampered:
+            # Changing signed content must invalidate the signature.
+            policy["validation_rules"]["host_data"]["exact_match"] = "modified"
+
+        app.config["TAS_ENFORCE_SIGNED_POLICIES"] = True
+        app.config["TAS_TRUSTED_KEYS"] = [
+            ("RSA", "test_key.pem", private_key.public_key())
+        ]
+        resp = client.post(
+            "/management/policy/v0/store", headers=mgmt_headers, json=policy
+        )
+
+        assert resp.status_code == expected_status
+        stored_policy = app.extensions["redis"].get("policy:test-sev-policy-001")
+        if tampered:
+            assert resp.get_json()["error"] == "Policy signature verification failed"
+            assert stored_policy is None
+        else:
+            assert json.loads(stored_policy) == policy
 
     def test_store_policy_wrong_key_rejected(self, client, client_headers):
         """Using the client API key (X-API-KEY) should be rejected."""

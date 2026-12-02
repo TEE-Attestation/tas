@@ -111,7 +111,8 @@ def verify_policy_signature(policy_data, public_keys):
                         signed_json,
                         padding.PSS(
                             mgf=padding.MGF1(hashes.SHA384()),
-                            salt_length=padding.PSS.MAX_LENGTH,
+                            # AUTO accepts digest-length and maximum-length salts on older backends.
+                            salt_length=padding.PSS.AUTO,
                         ),
                         hashes.SHA384(),
                     )
