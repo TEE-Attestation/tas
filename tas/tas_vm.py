@@ -9,11 +9,15 @@
 # This module is responsible for verifying the TEE evidence.
 #
 
+from __future__ import annotations
+
 import base64
 import datetime
 import hashlib
 import json
 import os
+from collections.abc import Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import unquote
 
 import redis
@@ -26,6 +30,10 @@ from cryptography.hazmat.primitives.asymmetric import ec, padding, utils
 from flask import current_app
 
 from tas.components import SUPPORTED_GPU_TYPES
+from tas.types import DomainVerificationResult, VerificationResult, VerifiedGpuResult
+
+if TYPE_CHECKING:
+    from nvidia_pytools import GpuClaims, GpuCollateral, GpuCollateralRefs
 
 try:
     from tas.components.gpu_nvidia import (
@@ -127,7 +135,7 @@ SEV_CRL_REFRESH_SECONDS = 48 * 60 * 60
 SEV_FAMILY_PROBE_ORDER = (sev.ProcType.GENOA, sev.ProcType.MILAN)
 
 
-def sev_tcb_tag(tcb) -> str:
+def sev_tcb_tag(tcb: sev.TcbVersion) -> str:
     """Reported TCB as a key component: bl.tee.snp.ucode, FMC-prefixed on Turin+."""
     parts = [tcb.bootloader, tcb.tee, tcb.snp, tcb.microcode]
     if tcb.fmc is not None:
@@ -135,7 +143,10 @@ def sev_tcb_tag(tcb) -> str:
     return ".".join(str(p) for p in parts)
 
 
-def sev_processor_family(report, vcek=None):
+def sev_processor_family(
+    report: sev.AttestationReport,
+    vcek: x509.Certificate | None = None,
+) -> sev.ProcType | None:
     """
     Processor family (sev.ProcType) of the platform that produced the report.
 
@@ -149,17 +160,20 @@ def sev_processor_family(report, vcek=None):
             logger.warning(f"{e}; deriving the processor family from the VCEK")
     if vcek is not None:
         ark = sev.complete_certificates({"vcek": vcek})["ark"]
-        return sev.ProcType[sev.builtin_family_of_ark(ark).upper()]
+        return sev.ProcType[cast(str, sev.builtin_family_of_ark(ark)).upper()]
     return None
 
 
-def _vcek_key(report) -> str:
+def _vcek_key(report: sev.AttestationReport) -> str:
     return SEV_VCEK_KEY.format(
         hwid=report.get_hwid(), tcb=sev_tcb_tag(report.reported_tcb)
     )
 
 
-def sev_get_vcek(redis_client: redis.StrictRedis, report):
+def sev_get_vcek(
+    redis_client: redis.StrictRedis,
+    report: sev.AttestationReport,
+) -> x509.Certificate | None:
     """
     Cached VCEK for the report's chip and reported TCB, or None.
 
@@ -168,7 +182,7 @@ def sev_get_vcek(redis_client: redis.StrictRedis, report):
     """
     key = _vcek_key(report)
     try:
-        pem = redis_client.get(key)
+        pem = cast(bytes | str | None, redis_client.get(key))
         if pem is None:
             logger.info(f"VCEK not cached ({key})")
             return None
@@ -181,7 +195,11 @@ def sev_get_vcek(redis_client: redis.StrictRedis, report):
     return vcek
 
 
-def sev_store_vcek(redis_client: redis.StrictRedis, report, vcek) -> None:
+def sev_store_vcek(
+    redis_client: redis.StrictRedis,
+    report: sev.AttestationReport,
+    vcek: x509.Certificate,
+) -> None:
     """
     Cache the VCEK. A platform has a single reported TCB at a time, so entries
     for the same chip at other TCBs are dropped rather than accumulated.
@@ -201,7 +219,10 @@ def sev_store_vcek(redis_client: redis.StrictRedis, report, vcek) -> None:
     logger.info(f"Cached VCEK ({key})")
 
 
-def sev_fetch_vcek_kds(report, family=None):
+def sev_fetch_vcek_kds(
+    report: sev.AttestationReport,
+    family: sev.ProcType | None = None,
+) -> tuple[x509.Certificate, sev.ProcType]:
     """
     VCEK for the report from the AMD KDS; returns (vcek, family).
 
@@ -209,7 +230,7 @@ def sev_fetch_vcek_kds(report, family=None):
     tried in turn: the KDS serves a chip's VCEK only under the chip's family.
     """
     candidates = (family,) if family is not None else SEV_FAMILY_PROBE_ORDER
-    errors = []
+    errors: list[str] = []
     for candidate in candidates:
         try:
             vcek = sev.fetch.request_vcek_kds(candidate, report=report)
@@ -224,10 +245,13 @@ def sev_fetch_vcek_kds(report, family=None):
     )
 
 
-def _load_cached_crl(redis_client, key):
+def _load_cached_crl(
+    redis_client: redis.StrictRedis,
+    key: str,
+) -> tuple[x509.CertificateRevocationList | None, datetime.datetime | None]:
     """(crl, fetched_at) from the cache; (None, None) if absent or unreadable (then dropped)."""
     try:
-        cached = redis_client.hgetall(key)
+        cached = cast(dict[str, bytes | str], redis_client.hgetall(key))
         if not cached or "pem" not in cached:
             if cached:
                 raise ValueError("no 'pem' field")
@@ -247,7 +271,10 @@ def _load_cached_crl(redis_client, key):
     return crl, fetched_at
 
 
-def sev_get_crl(redis_client: redis.StrictRedis, family):
+def sev_get_crl(
+    redis_client: redis.StrictRedis,
+    family: sev.ProcType,
+) -> x509.CertificateRevocationList:
     """
     Current CRL for the processor family.
 
@@ -266,14 +293,15 @@ def sev_get_crl(redis_client: redis.StrictRedis, family):
     )
     if (
         valid
+        and crl is not None
         and fetched_at is not None
         and (now - fetched_at).total_seconds() < SEV_CRL_REFRESH_SECONDS
     ):
         logger.info(f"Using cached {name} CRL ({key})")
         return crl
 
-    def unavailable(error):
-        if valid:
+    def unavailable(error: object) -> x509.CertificateRevocationList:
+        if valid and crl is not None:
             logger.warning(
                 f"AMD KDS unavailable ({error}); using the cached {name} CRL, "
                 f"valid until {crl.next_update_utc:%Y-%m-%d}"
@@ -303,17 +331,17 @@ def sev_get_crl(redis_client: redis.StrictRedis, family):
     return fresh
 
 
-def _as_bytes(value) -> bytes:
+def _as_bytes(value: bytes | str) -> bytes:
     return value if isinstance(value, bytes) else value.encode("utf-8")
 
 
-def _as_str(value) -> str:
+def _as_str(value: bytes | str) -> str:
     return value.decode("utf-8") if isinstance(value, bytes) else value
 
 
 def tdx_get_collateral_from_redis(
     redis_client: redis.StrictRedis, fmspc: str, update: str
-):
+) -> dict[str, Any] | None:
     """
     Fetches TDX collateral (certificates and CRLs) from Redis based on FMSPC and update parameters.
 
@@ -334,7 +362,7 @@ def tdx_get_collateral_from_redis(
     redis_key = f"tdx_collateral:{fmspc}:{update}"
     logger.info(f"Fetching TDX collateral from Redis with key: {redis_key}")
 
-    collateral_data = redis_client.hgetall(redis_key)
+    collateral_data = cast(dict[str, str], redis_client.hgetall(redis_key))
 
     if not collateral_data:
         logger.info(f"TDX collateral not found in Redis for key: {redis_key}")
@@ -343,7 +371,7 @@ def tdx_get_collateral_from_redis(
 
     try:
         # Reconstruct collateral dictionary with proper certificate/CRL objects
-        collateral = {
+        collateral: dict[str, Any] = {
             "fmspc": fmspc,
             "update": update,
         }
@@ -428,8 +456,11 @@ def tdx_get_collateral_from_redis(
 
 
 def tdx_save_collateral_to_redis(
-    redis_client: redis.StrictRedis, fmspc: str, update: str, collateral: dict
-):
+    redis_client: redis.StrictRedis,
+    fmspc: str,
+    update: str,
+    collateral: dict[str, Any],
+) -> bool:
     """
     Saves TDX collateral (certificates and CRLs) to Redis.
 
@@ -469,7 +500,7 @@ def tdx_save_collateral_to_redis(
 
     try:
         # Prepare data for storage
-        storage_data = {}
+        storage_data: dict[Any, bytes | str] = {}
 
         # Store certificates in PEM format
         if "root_cert" in collateral:
@@ -519,7 +550,7 @@ def tdx_save_collateral_to_redis(
         logger.debug(
             f"Saving TDX collateral fields to Redis: {list(storage_data.keys())}"
         )
-        keys_set = redis_client.hset(redis_key, mapping=storage_data)
+        keys_set = cast(int, redis_client.hset(redis_key, mapping=storage_data))
 
         # Set expiration for collateral (48 hours as contains CRLs)
         expire = redis_client.expire(redis_key, 60 * 60 * 24 * 2, nx=True)
@@ -567,7 +598,7 @@ def gpu_get_rims_from_redis(redis_client: redis.StrictRedis, rim_ids):
 
     rims = {}
     for rim_id in rim_ids:
-        data = redis_client.hget(f"gpu_rim:{rim_id}", "rim")
+        data = cast(str | bytes | None, redis_client.hget(f"gpu_rim:{rim_id}", "rim"))
         if data:
             try:
                 rims[rim_id] = base64.b64decode(data)
@@ -828,11 +859,11 @@ get_certify_policy_from_redis = get_certify_policy
 
 def sev_vm_verify(
     redis_client: redis.StrictRedis,
-    nonce,
-    decoded_evidence,
-    policy_json,
-    expected_report_data=None,
-):
+    nonce: str,
+    decoded_evidence: bytes,
+    policy_json: dict[str, Any],
+    expected_report_data: bytes | None = None,
+) -> VerificationResult:
     """
     Verifies the decoded evidence for AMD SEV-SNP.
 
@@ -862,7 +893,7 @@ def sev_vm_verify(
         vcek = sev_get_vcek(redis_client, report)
         family = sev_processor_family(report, vcek)
         fetched = vcek is None
-        if fetched:
+        if vcek is None or family is None:
             vcek, family = sev_fetch_vcek_kds(report, family)
         logger.info(f"Processor family: {family.value}")
         crl = sev_get_crl(redis_client, family)
@@ -915,11 +946,11 @@ def sev_vm_verify(
 
 def tdx_vm_verify(
     redis_client: redis.StrictRedis,
-    nonce,
-    decoded_evidence,
-    policy_json,
-    expected_report_data=None,
-):
+    nonce: str,
+    decoded_evidence: bytes,
+    policy_json: dict[str, Any],
+    expected_report_data: bytes | None = None,
+) -> VerificationResult:
     """
     Verifies the decoded evidence for Intel TDX.
 
@@ -953,6 +984,8 @@ def tdx_vm_verify(
 
     # Extract FMSPC from quote to fetch collateral
     pck_cert_chain = quote.signature_data.qe_cert_data.pck_cert_chain
+    if pck_cert_chain is None:
+        return False, "TDX quote is missing PCK certificate chain"
     sgx_exts = pck_cert_chain.get_sgx_extensions()
     fmspc_hex = sgx_exts["FMSPC"].hex()
     logger.debug(f"FMSPC: {fmspc_hex}")
