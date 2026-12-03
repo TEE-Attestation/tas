@@ -38,8 +38,15 @@ dev = [
 [tool.pyrefly]
 python-version = "3.10"          # oldest version we support (requires-python)
 preset = "strict"
-project-includes = ["tas/types.py"]   # widen as more modules get typed
+project-includes = [
+    "tas/types.py",
+    "tas/tas_vm.py",
+]   # widen as more modules get typed
 # GPU support is optional: most contributors don't install nvidia_pytools.
 # If it's missing, its imports are treated as Any. If it's installed
 # (e.g. in CI), the real types are fully checked.
 ignore-missing-imports = ["nvidia_pytools", "nvidia_pytools.*"]
+
+[[tool.pyrefly.sub-config]]
+matches = "tas/tas_vm.py"
+errors = { implicit-any = false, not-iterable = false }
