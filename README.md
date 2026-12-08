@@ -568,6 +568,7 @@ curl -H "X-API-KEY: your-api-key" http://localhost:5000/version
 | Endpoint | Method | Auth Header | Description |
 |----------|--------|-------------|-------------|
 | `/management/policy/v0/store` | POST | `X-MANAGEMENT-API-KEY` | Store security policy |
+| `/management/policy/v0/update/<key>` | PUT | `X-MANAGEMENT-API-KEY` | Replace an existing security policy (404 if it does not exist) |
 | `/management/policy/v0/get/<key>` | GET | `X-MANAGEMENT-API-KEY` | Retrieve security policy |
 | `/management/policy/v0/list` | GET | `X-MANAGEMENT-API-KEY` | List all policies |
 | `/management/policy/v0/delete/<key>` | DELETE | `X-MANAGEMENT-API-KEY` | Delete security policy |

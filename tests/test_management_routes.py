@@ -21,7 +21,12 @@ from flask import Flask
 from tas.auth import init_client_auth, init_management_auth
 from tas.error_handlers import register_error_handlers
 from tas.management_routes import management_bp
-from tas.policy_store import PolicyStore, PolicyStoreUnavailable, RedisPolicyStore
+from tas.policy_store import (
+    PolicyStore,
+    PolicyStoreUnavailable,
+    PolicyUpdateNotSupported,
+    RedisPolicyStore,
+)
 
 CLIENT_API_KEY = "a" * 64
 MGMT_API_KEY = "b" * 64
@@ -48,8 +53,10 @@ class FakeRedis:
     def __init__(self):
         self._store = {}
 
-    def set(self, key, value, nx=False):
+    def set(self, key, value, nx=False, xx=False):
         if nx and key in self._store:
+            return None
+        if xx and key not in self._store:
             return None
         self._store[key] = value
         return True
@@ -357,6 +364,191 @@ class TestManagementListPolicies:
         assert data["count"] == 1
         assert data["policies"][0]["policy_id"] == "test-sev-policy-001"
         assert data["policies"][0]["key_id"] == "test-key-1"
+
+
+class TestManagementUpdatePolicy:
+    def _updated_payload(self, policy_id="test-sev-policy-001", key_id="rotated-key"):
+        payload = json.loads(json.dumps(VALID_POLICY_PAYLOAD))
+        payload["metadata"]["policy_id"] = policy_id
+        payload["metadata"]["key_id"] = key_id
+        payload["validation_rules"]["host_data"]["exact_match"] = "def456"
+        return payload
+
+    def test_update_policy_success(self, client, mgmt_headers, app):
+        app.extensions["redis"].set(
+            "policy:test-sev-policy-001", json.dumps(VALID_POLICY_PAYLOAD)
+        )
+        payload = self._updated_payload()
+        resp = client.put(
+            "/management/policy/v0/update/test-sev-policy-001",
+            headers=mgmt_headers,
+            data=json.dumps(payload),
+        )
+        assert resp.status_code == 200
+        assert "updated successfully" in resp.get_json()["message"]
+
+        stored = json.loads(app.extensions["redis"].get("policy:test-sev-policy-001"))
+        assert stored == payload
+
+        got = client.get(
+            "/management/policy/v0/get/test-sev-policy-001", headers=mgmt_headers
+        )
+        assert got.get_json()["policy"]["metadata"]["key_id"] == "rotated-key"
+
+    def test_update_policy_not_found_does_not_create(self, client, mgmt_headers, app):
+        resp = client.put(
+            "/management/policy/v0/update/test-sev-policy-001",
+            headers=mgmt_headers,
+            data=json.dumps(self._updated_payload()),
+        )
+        assert resp.status_code == 404
+        assert app.extensions["redis"].get("policy:test-sev-policy-001") is None
+
+    def test_update_policy_id_mismatch_rejected(self, client, mgmt_headers, app):
+        app.extensions["redis"].set(
+            "policy:test-sev-policy-001", json.dumps(VALID_POLICY_PAYLOAD)
+        )
+        app.extensions["redis"].set(
+            "policy:other-policy", json.dumps(VALID_POLICY_PAYLOAD)
+        )
+        resp = client.put(
+            "/management/policy/v0/update/other-policy",
+            headers=mgmt_headers,
+            data=json.dumps(self._updated_payload("test-sev-policy-001")),
+        )
+        assert resp.status_code == 400
+        assert "must match" in resp.get_json()["error"]
+        assert json.loads(app.extensions["redis"].get("policy:other-policy")) == (
+            VALID_POLICY_PAYLOAD
+        )
+
+    def test_update_policy_missing_body(self, client, mgmt_headers):
+        resp = client.put(
+            "/management/policy/v0/update/test-sev-policy-001", headers=mgmt_headers
+        )
+        assert resp.status_code == 400
+
+    def test_update_policy_non_object_body(self, client, mgmt_headers):
+        resp = client.put(
+            "/management/policy/v0/update/test-sev-policy-001",
+            headers=mgmt_headers,
+            data=json.dumps(["not", "an", "object"]),
+        )
+        assert resp.status_code == 400
+
+    def test_update_policy_invalid_metadata_rejected(self, client, mgmt_headers, app):
+        app.extensions["redis"].set(
+            "policy:test-sev-policy-001", json.dumps(VALID_POLICY_PAYLOAD)
+        )
+        payload = self._updated_payload()
+        del payload["metadata"]["key_id"]
+        resp = client.put(
+            "/management/policy/v0/update/test-sev-policy-001",
+            headers=mgmt_headers,
+            data=json.dumps(payload),
+        )
+        assert resp.status_code == 400
+        assert json.loads(
+            app.extensions["redis"].get("policy:test-sev-policy-001")
+        ) == (VALID_POLICY_PAYLOAD)
+
+    def test_update_policy_invalid_url_id_rejected(self, client, mgmt_headers):
+        resp = client.put(
+            "/management/policy/v0/update/bad:id",
+            headers=mgmt_headers,
+            data=json.dumps(self._updated_payload("bad:id")),
+        )
+        assert resp.status_code == 400
+
+    def test_update_policy_requires_management_key(self, client, client_headers, app):
+        app.extensions["redis"].set(
+            "policy:test-sev-policy-001", json.dumps(VALID_POLICY_PAYLOAD)
+        )
+        resp = client.put(
+            "/management/policy/v0/update/test-sev-policy-001",
+            headers=client_headers,
+            data=json.dumps(self._updated_payload()),
+        )
+        assert resp.status_code == 401
+        assert json.loads(
+            app.extensions["redis"].get("policy:test-sev-policy-001")
+        ) == (VALID_POLICY_PAYLOAD)
+
+    def test_update_policy_no_key_rejected(self, client):
+        resp = client.put(
+            "/management/policy/v0/update/test-sev-policy-001",
+            json=self._updated_payload(),
+        )
+        assert resp.status_code == 401
+
+    def test_update_policy_unsigned_rejected_when_signing_enforced(
+        self, client, mgmt_headers, app
+    ):
+        app.config["TAS_ENFORCE_SIGNED_POLICIES"] = True
+        app.extensions["redis"].set(
+            "policy:test-sev-policy-001", json.dumps(VALID_POLICY_PAYLOAD)
+        )
+        resp = client.put(
+            "/management/policy/v0/update/test-sev-policy-001",
+            headers=mgmt_headers,
+            data=json.dumps(self._updated_payload()),
+        )
+        assert resp.status_code == 400
+        assert json.loads(
+            app.extensions["redis"].get("policy:test-sev-policy-001")
+        ) == (VALID_POLICY_PAYLOAD)
+
+    def test_update_policy_store_without_update_support_returns_501(
+        self, client, mgmt_headers, app
+    ):
+        policy_store = MagicMock(spec=PolicyStore)
+        policy_store.update.side_effect = PolicyUpdateNotSupported("no update")
+        app.extensions["policy_store"] = policy_store
+        resp = client.put(
+            "/management/policy/v0/update/test-sev-policy-001",
+            headers=mgmt_headers,
+            data=json.dumps(self._updated_payload()),
+        )
+        assert resp.status_code == 501
+        assert "not supported" in resp.get_json()["error"]
+
+    def test_update_policy_default_store_update_is_not_supported(self):
+        class MinimalStore(PolicyStore):
+            def create(self, namespace, policy_id, document):
+                pass
+
+            def get(self, namespace, policy_id):
+                return None
+
+            def list(self, namespace):
+                return iter(())
+
+            def delete(self, namespace, policy_id):
+                return False
+
+            def is_reachable(self):
+                return True
+
+        with pytest.raises(PolicyUpdateNotSupported):
+            MinimalStore().update("policy", "p1", "{}")
+
+    def test_update_policy_protected_store_outage_returns_503(
+        self, client, mgmt_headers, app
+    ):
+        app.config["TAS_POLICY_AUTHORIZATION"] = "etcd"
+        policy_store = MagicMock(spec=PolicyStore)
+        policy_store.update.side_effect = PolicyStoreUnavailable(
+            "etcd unavailable", reason_code="authority_unavailable"
+        )
+        app.extensions["policy_store"] = policy_store
+        register_error_handlers(app)
+        resp = client.put(
+            "/management/policy/v0/update/test-sev-policy-001",
+            headers=mgmt_headers,
+            data=json.dumps(self._updated_payload()),
+        )
+        assert resp.status_code == 503
+        assert resp.get_json()["reason"] == "authority_unavailable"
 
 
 class TestManagementDeletePolicy:

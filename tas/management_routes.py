@@ -22,7 +22,12 @@ from .policy_helper import (
     validate_policy_key,
     validate_policy_metadata,
 )
-from .policy_store import POLICY_NAMESPACE, PolicyAlreadyExists, PolicyStoreUnavailable
+from .policy_store import (
+    POLICY_NAMESPACE,
+    PolicyAlreadyExists,
+    PolicyStoreUnavailable,
+    PolicyUpdateNotSupported,
+)
 from .tas_logging import get_logger
 
 logger = get_logger(__name__)
@@ -98,6 +103,88 @@ def store_policy():
     except Exception as e:
         logger.error(f"Error storing policy: {e}")
         return jsonify({"error": "Failed to store policy"}), 500
+
+
+@management_bp.route("/policy/v0/update/<policy_id>", methods=["PUT"])
+def update_policy(policy_id):
+    """Replace an existing security policy with a new version of the document."""
+    logger.info(
+        f"Received policy update request for '{policy_id}' from {request.remote_addr}"
+    )
+    auth_response = authenticate_management_request()
+    if auth_response:
+        return auth_response
+
+    policy_key = f"{POLICY_NAMESPACE}:{policy_id}"
+    is_valid, error_message = validate_policy_key(policy_key)
+    if not is_valid:
+        logger.error(f"Invalid policy key '{policy_key}': {error_message}")
+        return jsonify({"error": error_message}), 400
+
+    policy = request.get_json(silent=True)
+    if not policy:
+        logger.error("Policy update request missing JSON body")
+        return jsonify({"error": "Request body is required"}), 400
+
+    if not isinstance(policy, dict):
+        logger.error("Policy data is not a valid JSON object")
+        return jsonify({"error": "Policy must be a JSON object"}), 400
+
+    is_valid, error = validate_policy_metadata(policy)
+    if not is_valid:
+        logger.error(f"Policy metadata validation failed: {error}")
+        return jsonify({"error": error}), 400
+
+    if str(policy["metadata"]["policy_id"]) != policy_id:
+        logger.error(
+            f"Policy ID in body does not match '{policy_id}' in update request"
+        )
+        return (
+            jsonify(
+                {"error": "metadata.policy_id must match the policy_id in the URL"}
+            ),
+            400,
+        )
+
+    is_valid, error, warning_message = check_signature_for_store(
+        policy,
+        current_app.config.get("TAS_ENFORCE_SIGNED_POLICIES", True),
+        current_app.config.get("TAS_TRUSTED_KEYS", []),
+    )
+    if not is_valid:
+        logger.error(f"Policy signature check failed: {error}")
+        return jsonify({"error": error}), 400
+
+    try:
+        policy_store = _get_policy_store()
+        updated = policy_store.update(POLICY_NAMESPACE, policy_id, json.dumps(policy))
+
+        if not updated:
+            logger.warning(f"Policy '{policy_key}' not found for update")
+            return jsonify({"error": f"Policy '{policy_key}' not found"}), 404
+
+        logger.info(f"Updated policy '{policy_key}'")
+
+        response_data = {"message": f"Policy '{policy_key}' updated successfully"}
+        if warning_message:
+            response_data["warning"] = warning_message
+
+        return jsonify(response_data), 200
+
+    except PolicyUpdateNotSupported as e:
+        logger.error(f"Policy update not supported: {e}")
+        return (
+            jsonify({"error": "Policy update is not supported by the policy store"}),
+            501,
+        )
+    except PolicyStoreUnavailable as e:
+        if current_app.config.get("TAS_POLICY_AUTHORIZATION", "none") == "etcd":
+            raise
+        logger.error(f"Error updating policy: {e}")
+        return jsonify({"error": "Failed to update policy"}), 500
+    except Exception as e:
+        logger.error(f"Error updating policy: {e}")
+        return jsonify({"error": "Failed to update policy"}), 500
 
 
 @management_bp.route("/policy/v0/get/<policy_id>", methods=["GET"])
