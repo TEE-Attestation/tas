@@ -26,13 +26,28 @@ Every TAS release adds a row to the first table (see [RELEASING.md](../RELEASING
 
 ## REST API versions
 
+For legacy and operational reasons, `GET /version` and
+`GET /management/status` are unversioned but **current**; do not use them as a
+precedent for new endpoints. A path alone does not show stability:
+`/management/certify-policy/v0` remains experimental despite its `/v0` segment.
+Check the table below for the status of each endpoint.
+
+Experimental APIs can change or disappear in any release, even in patch releases,
+without a deprecation cycle. To choose paths for new experimental endpoints,
+see the [developer guide](DEVELOPERS_GUIDE.md#rest-api-stability).
+
 | API | Prefix | Consumers | Status in 1.0.0 |
 |-----|--------|-----------|-----------------|
 | Client | `/kb/v0`, `/version` | `tas_agent` | current |
 | TAS-attestation | `/attest/v0` | `sev-verify-tas` (sev_pytools ≥ 1.0.0) | current |
-| Management | `/management/policy/v0` | `tas_policy_cli` | current |
+| Management | `/management/policy/v0`, `/management/status` | `tas_policy_cli` | current |
 | Legacy management | `/policy/v0` | — | deprecated (`Deprecation`/`Sunset` headers); removal will be a major release |
-| Certify | `/alphav1/certify`, `/management/certify-policy/v0` | `tas_agent` (`certify` feature), `tas_policy_cli certify` | experimental, disabled unless `TAS_CERTIFY_ENABLED=true`; may change in any release |
+| Certify | `/alphav1/nonce`, `/alphav1/certify`, `/management/certify-policy/v0` | `tas_agent` (`certify` feature), `tas_policy_cli certify` | experimental, disabled unless `TAS_CERTIFY_ENABLED=true`; can change in any release |
 
-Changing the shape of a versioned prefix is done by adding `/v1` next to `/v0`;
-removing a prefix is a major release.
+To change a stable versioned prefix, add `/v1` next to `/v0`. To remove a
+stable prefix, make a major release.
+
+The Certify feature also treats its provider interface and bundled
+`tas_cert_local` plugin as experimental. TAS can change or remove them in any
+release, without a deprecation cycle. See
+[CERTIFY.md](CERTIFY.md#certificate-provider-plugins-experimental).

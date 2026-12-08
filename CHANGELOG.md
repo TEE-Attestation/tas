@@ -15,6 +15,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Clarify that `/version` and `/management/status` remain stable despite their
+  unversioned paths, as explicit exceptions to the new API naming guidance.
+- Reserve standalone `/v<number>` path segments for new stable APIs; new
+  experimental endpoints can use alpha, beta, or other experimental prefixes.
 - README no longer opens with the experimental-software notice, and its
   Upcoming Changes section is gone; the `/policy/v0/*` deprecation is still
   documented in the API table.

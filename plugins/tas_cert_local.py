@@ -6,6 +6,10 @@
 #
 # This file is part of the TEE Attestation Service.
 #
+# EXPERIMENTAL: This plugin and the certificate provider plugin interface it
+# implements are part of the experimental Certify feature. They may change or
+# be removed in any release without a deprecation cycle. See docs/CERTIFY.md.
+#
 
 import contextlib
 import datetime

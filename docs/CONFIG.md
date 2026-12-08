@@ -21,6 +21,16 @@ key name contains `PASSWORD`, `PASSWD`, `SECRET`, `TOKEN`, `API_KEY`, `APIKEY`,
 `PRIVATE_KEY`, `CREDENTIAL` or `DSN`. For other URIs, TAS hides the user name
 and password and logs the rest, for example `redis://***@host/0`.
 
+## Configuration stability
+
+TAS follows Semantic Versioning for stable configuration settings. Breaking
+changes to stable settings require a major release, as described in
+[RELEASING.md](../RELEASING.md). Settings explicitly marked **Experimental**
+are outside this compatibility guarantee: they may change or be removed in
+any release, including a patch release, without a deprecation cycle. They are
+not recommended for production use. Settings not marked Experimental are
+stable.
+
 ## How to set configuration values
 
 ### 1) Select the base class
@@ -162,6 +172,32 @@ Stored in Flask's config; set directly via env without prefix:
 | TAS_ATTEST_TSM_SLOT | str | `"/sys/kernel/config/tsm/report/tas"` | No | configfs-tsm report directory used to generate the TAS-attestation report. Provisioned at boot by `tas-tsm-slot.service` (root creates it and gives the TAS user write access to `inblob`). If it is absent the endpoint answers `501`. |
 | TAS_ATTEST_TLS_CERT_FILE | str | `"/etc/tas/certs/server.crt"` | No | PEM file (leaf first; a full chain is fine) of the TLS certificate the reverse proxy presents. Its SHA-256 is bound into the report: `REPORT_DATA = SHA-512("TAS-attest/v1" ‖ nonce ‖ SHA-256(leaf DER))`. If the file is missing or unparsable the endpoint **fails closed** with `503` rather than issuing an unbound report. |
 | TAS_ATTEST_LOCK_FILE | str | `"/var/lib/tas/attest.lock"` | No | Lock file (`flock`) serialising access to the report slot across all TAS threads and processes. It must live in a directory writable only by the TAS user (never `/tmp` or `/run/lock`); the directory is created `0700` if missing and the file is opened `O_NOFOLLOW`. A request that cannot obtain the lock within 5 s gets `503` + `Retry-After` instead of queueing. |
+
+### Experimental Certify settings
+
+The Certify flow is experimental and disabled by default. These settings are
+outside TAS's stable configuration compatibility guarantee and may change or
+be removed in any release, including a patch release, without a deprecation
+cycle. The same applies to the certificate provider plugin interface and the
+bundled `tas_cert_local` plugin, including its configuration file keys; see
+[CERTIFY.md](CERTIFY.md#certificate-provider-plugins-experimental). See
+[COMPATIBILITY.md](COMPATIBILITY.md) for the API status.
+
+| Key | Type | Default | Stability | Description |
+|-----|------|---------|-----------|-------------|
+| TAS_CERTIFY_ENABLED | bool | `false` | **Experimental** | Enables the Certify routes and certificate provider. Disabled by default. |
+| TAS_CERT_PLUGIN | str | `"tas_cert_local"` | **Experimental** | Module name of the certificate signing backend. |
+| TAS_CERT_PLUGIN_PREFIX | str | `"tas_cert"` | **Experimental** | Prefix used to discover certificate provider plugins. |
+| TAS_CERT_CONFIG_FILE | str | `"./config/cert_local_config.yaml"` | **Experimental** | Configuration file passed to the active certificate provider. |
+| TAS_CERT_VALIDITY_SECONDS | int | `300` | **Experimental** | Lifetime of issued certificates in seconds. |
+| TAS_CERT_CLOCK_SKEW_SECONDS | int | `90` | **Experimental** | Backdating offset, in seconds, applied to issued certificates. |
+| TAS_CERT_TRUST_DOMAIN | str | `"example.org"` | **Experimental** | Trust domain used to construct the SPIFFE URI SAN. |
+| TAS_CERT_MAX_CSR_BYTES | int | `10000` | **Experimental** | Maximum accepted CSR size in bytes. |
+| TAS_CERT_EVIDENCE_DIGEST_MAX_ENTRIES | int | `17` | **Experimental** | Maximum number of evidence digests recorded in a certificate. |
+| TAS_CERT_EVIDENCE_DIGEST_MAX_BYTES | int | `4096` | **Experimental** | Maximum encoded size of evidence digests recorded in a certificate. |
+| TAS_CERT_ALLOWED_KEY_TYPES | list[str] | `["RSA", "EC"]` | **Experimental** | Public-key algorithms accepted in certificate signing requests. |
+| TAS_CERTIFY_MAX_POLICIES | int | `32` | **Experimental** | Maximum number of certify policies a domain policy may reference. |
+| TAS_OID_ROOT | str | `"1.3.6.1.4.1.65993"` | **Experimental** | Root object identifier arc for TAS certificate extensions. |
 
 ### Secret-release data binding
 
