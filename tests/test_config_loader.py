@@ -196,6 +196,21 @@ def test_gpu_settings_defaults(monkeypatch):
     assert app.config["TAS_GPU_MAX_EVIDENCE_ENTRIES"] == 16
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_experimental_certify_warning_only_when_enabled(monkeypatch, caplog, enabled):
+    import logging
+
+    _set_required_keys(monkeypatch)
+    if enabled:
+        monkeypatch.setenv("TAS_CERTIFY_ENABLED", "true")
+
+    with caplog.at_level(logging.WARNING, logger="tas"):
+        load_configuration(new_app())
+
+    warning = "experimental Certify feature"
+    assert (warning in caplog.text) is enabled
+
+
 def test_postgresql_timeout_defaults(monkeypatch):
     _set_required_keys(monkeypatch)
     app = new_app()

@@ -15,6 +15,17 @@ Decide from the `[Unreleased]` section when you release, not per PR:
 | minor | backwards-compatible additions |
 | major | anything that breaks the public surface: REST routes and their payloads, configuration keys and environment variables, the policy JSON format, the KBM plugin interface |
 
+This major-release rule applies to stable settings. Configuration settings
+explicitly marked Experimental are outside the compatibility guarantee and
+may change or be removed in any release, including a patch release, without a
+deprecation cycle. Record changes to experimental settings in the changelog.
+
+Use a major release for any change that breaks a stable REST endpoint. This
+includes changes to unversioned `/version` and `/management/status` endpoints.
+TAS can change or remove endpoints marked Experimental in the
+[compatibility table](docs/COMPATIBILITY.md#rest-api-versions) in any release,
+without a deprecation cycle.
+
 Removing the deprecated `/policy/v0/*` routes is therefore a major release.
 
 ## Order across repositories

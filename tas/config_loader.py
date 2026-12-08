@@ -528,6 +528,13 @@ def load_configuration(app):
             )
         app.config["TAS_TRUSTED_KEYS"] = trusted_keys
 
+    if app.config.get("TAS_CERTIFY_ENABLED", False):
+        logger.warning(
+            "TAS_CERTIFY_ENABLED is enabled: the experimental Certify feature, "
+            "including its certificate provider plugins, may change or be "
+            "removed in any release without a deprecation cycle"
+        )
+
     logger.info("Configuration loading completed successfully")
 
 

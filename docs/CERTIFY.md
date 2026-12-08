@@ -2,7 +2,9 @@
 
 Status: Experimental
 
-This document describes the experimental TAS certificate flow. It is intentionally not linked from existing documentation indexes and may change without notice.
+This document describes the experimental TAS certificate flow, which can
+change without notice. See [COMPATIBILITY.md](COMPATIBILITY.md#rest-api-versions)
+for rules about REST API versions and their stability.
 
 ## Endpoint
 
@@ -188,6 +190,28 @@ TAS uses the following configuration for its Certificate Issuance feature:
 - `TAS_CERT_ALLOWED_KEY_TYPES` — Allowed CSR public key algorithms (default: `["RSA", "EC"]`).
 - `TAS_CERTIFY_MAX_POLICIES` — Maximum number of certify-policies a domain-policy may reference; bounds the OR-evaluation loop (default: `32`).
 - `TAS_OID_ROOT` — Custom X.509 extension OID arc (default: `1.3.6.1.4.1.65993`).
+
+## Certificate Provider Plugins (Experimental)
+
+Certificate provider plugins and the bundled `tas_cert_local` plugin are
+experimental, like the rest of the Certify flow. They may change or be removed
+in any release, including a patch release, without a deprecation cycle.
+Out-of-tree plugins should expect to need updates when TAS is upgraded.
+
+This applies to:
+
+- The plugin interface TAS loads when `TAS_CERTIFY_ENABLED=true`. Plugins are
+  discovered by the `TAS_CERT_PLUGIN_PREFIX` module prefix and must provide
+  `cert_open_client_connection(config_file, trust_domain)`,
+  `cert_get_ca_info(client)`, `cert_sign(client, tbs_der, signature_suite)`,
+  and `cert_close_client_connection(client)`. Their names, arguments, and
+  return values may change.
+- The `tas_cert_local` plugin, including its configuration file keys
+  (`ca_subject_cn`, `ca_trust_domain`, `root_key_file`, `root_cert_file`,
+  `ca_key_file`, `ca_cert_file`), its on-disk CA file layout, and the
+  certificates it generates.
+
+The KBM plugin interface is not affected by this notice.
 
 ## Notes
 
