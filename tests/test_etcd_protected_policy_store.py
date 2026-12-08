@@ -12,6 +12,7 @@
 
 import json
 import threading
+from unittest.mock import Mock
 
 import pytest
 
@@ -26,6 +27,7 @@ from tas.policy_store import (
     PolicyAuthorizationDenied,
     PolicyStore,
     PolicyStoreUnavailable,
+    PolicyUpdateNotSupported,
 )
 from tas.publication_store import PublicationStore
 
@@ -190,6 +192,27 @@ def test_create_read_list_final_check_and_delete(store_parts):
     assert store.get("policy", "policy-1") is None
     assert not publications.documents
     assert not store.delete("policy", "policy-1")
+
+
+def test_update_is_rejected_without_writing_to_any_store(store_parts):
+    store, etcd, publications, unprotected_policy_store = store_parts
+    store.create("policy", "policy-1", _document("policy-1"))
+    unprotected_policy_store.update = Mock()
+
+    etcd_before = dict(etcd.values)
+    publications_before = dict(publications.documents)
+    unprotected_before = dict(unprotected_policy_store.documents)
+    approved_before = store.load_approved("policy", "policy-1")
+
+    with pytest.raises(PolicyUpdateNotSupported):
+        store.update("policy", "policy-1", _document("policy-1", "changed"))
+
+    assert etcd.values == etcd_before
+    assert publications.documents == publications_before
+    assert unprotected_policy_store.documents == unprotected_before
+    unprotected_policy_store.update.assert_not_called()
+    assert store.load_approved("policy", "policy-1") == approved_before
+    assert store.get("policy", "policy-1") == _document("policy-1")
 
 
 def test_reachability_requires_each_store_component(store_parts):

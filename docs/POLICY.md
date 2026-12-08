@@ -438,6 +438,19 @@ curl -X POST http://localhost:5001/management/policy/v0/store \
 
 # Expected response:
 # {"message": "Policy 'policy:my-sev-policy-001' stored successfully"}
+
+# Replace the policy with a new (re-signed) version. The policy must already
+# exist (404 otherwise) and metadata.policy_id must match the ID in the URL.
+# EXPERIMENTAL (Alpha): this endpoint can change or be removed in any release,
+# and the etcd-protected policy store (TAS_POLICY_AUTHORIZATION=etcd) returns
+# 501. Clients should then fall back to delete and re-create.
+curl -X PUT http://localhost:5001/management/policy/alphav1/update/my-sev-policy-001 \
+  -H "Content-Type: application/json" \
+  -H "X-MANAGEMENT-API-KEY: $TAS_MANAGEMENT_API_KEY" \
+  -d @my-sev-policy-001-v2.json
+
+# Expected response:
+# {"message": "Policy 'policy:my-sev-policy-001' updated successfully"}
 ```
 
 ## Validation Rule Types
