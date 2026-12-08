@@ -49,6 +49,7 @@ see the [developer guide](DEVELOPERS_GUIDE.md#rest-api-stability).
 | Management | `/management/policy/v0`, `/management/status` | `tas_policy_cli` | current |
 | Legacy management | `/policy/v0` | — | deprecated (`Deprecation`/`Sunset` headers); removal will be a major release |
 | Certify | `/alphav1/nonce`, `/alphav1/certify`, `/management/certify-policy/v0` | `tas_agent` (`certify` feature), `tas_policy_cli certify` | experimental, disabled unless `TAS_CERTIFY_ENABLED=true`; can change in any release |
+| Policy update | `/management/policy/alphav1/update/<policy_id>` | — (`tas_policy_cli update` still deletes and re-creates) | experimental (Alpha); can change or be removed in any release. Supported on the Redis and PostgreSQL policy backends; the etcd-protected store (`TAS_POLICY_AUTHORIZATION=etcd`) returns `501`, so clients must fall back to delete and re-create |
 
 To change a stable versioned prefix, add `/v1` next to `/v0`. To remove a
 stable prefix, make a major release.

@@ -40,6 +40,9 @@ _SELECT_ONE_SQL = (
 _SELECT_NAMESPACE_SQL = (
     "SELECT document FROM tas_policies WHERE namespace = %s ORDER BY policy_id"
 )
+_UPDATE_SQL = (
+    "UPDATE tas_policies SET document = %s WHERE namespace = %s AND policy_id = %s"
+)
 _DELETE_SQL = "DELETE FROM tas_policies WHERE namespace = %s AND policy_id = %s"
 
 _CHECK_VERSION_SQL = "SELECT version FROM tas_schema_version"
@@ -240,6 +243,22 @@ class PostgresPolicyStore(PolicyStore):
             safe_err = _safe_driver_error(e)
             logger.error(
                 f"PostgreSQL policy store list failed for namespace '{namespace}': "
+                f"{safe_err}"
+            )
+            raise PolicyStoreUnavailable() from None
+
+    def update(self, namespace: str, policy_id: str, document: str) -> bool:
+        validate_policy_namespace(namespace)
+        try:
+            with self._connect() as conn, conn.transaction():
+                with conn.cursor() as cur:
+                    self._apply_statement_timeout(cur)
+                    cur.execute(_UPDATE_SQL, (document, namespace, policy_id))
+                    return bool(cur.rowcount and cur.rowcount > 0)
+        except psycopg.Error as e:
+            safe_err = _safe_driver_error(e)
+            logger.error(
+                f"PostgreSQL policy store update failed for '{namespace}:{policy_id}': "
                 f"{safe_err}"
             )
             raise PolicyStoreUnavailable() from None

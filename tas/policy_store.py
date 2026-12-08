@@ -50,6 +50,10 @@ class PolicyAlreadyExists(PolicyStoreError):
         super().__init__(f"Policy '{namespace}:{policy_id}' already exists")
 
 
+class PolicyUpdateNotSupported(PolicyStoreError):
+    """Raised when a policy store does not implement in-place policy updates."""
+
+
 class PolicyStoreUnavailable(PolicyStoreError):
     """Raised when the configured policy store is unreachable or fails."""
 
@@ -117,6 +121,21 @@ class PolicyStore(ABC):
         Raises:
             PolicyStoreUnavailable: If the storage backend fails or cannot be reached.
         """
+
+    def update(self, namespace: str, policy_id: str, document: str) -> bool:
+        """Atomically replace an existing policy document.
+
+        Returns True if the policy existed and was replaced, False if it does
+        not exist. Never creates a policy. Stores that cannot replace a policy
+        atomically keep this default, which raises PolicyUpdateNotSupported.
+
+        Raises:
+            PolicyUpdateNotSupported: If the backend does not support updates.
+            PolicyStoreUnavailable: If the storage backend fails or cannot be reached.
+        """
+        raise PolicyUpdateNotSupported(
+            f"{type(self).__name__} does not support policy updates"
+        )
 
     @abstractmethod
     def delete(self, namespace: str, policy_id: str) -> bool:
@@ -208,6 +227,16 @@ class RedisPolicyStore(PolicyStore):
                 f"Redis policy store list failed for namespace '{namespace}': {e}"
             )
             raise PolicyStoreUnavailable() from e
+
+    def update(self, namespace: str, policy_id: str, document: str) -> bool:
+        key = self._make_key(namespace, policy_id)
+        try:
+            updated = self._redis.set(key, document, xx=True)
+        except Exception as e:
+            logger.error(f"Redis policy store update failed for '{key}': {e}")
+            raise PolicyStoreUnavailable() from e
+
+        return bool(updated)
 
     def delete(self, namespace: str, policy_id: str) -> bool:
         key = self._make_key(namespace, policy_id)
