@@ -32,6 +32,7 @@ try:
         gpu_get_collateral_refs,
         gpu_new_collateral,
         gpu_validate_claims,
+        gpu_verify_options,
         gpu_vm_verify,
     )
 
@@ -47,6 +48,7 @@ except ImportError:
         gpu_policy=None,
         mode="remote",
         collateral=None,
+        options=None,
     ):
         return (
             False,
@@ -61,6 +63,9 @@ except ImportError:
         return None
 
     def gpu_new_collateral(rims=None):
+        return None
+
+    def gpu_verify_options(ocsp_required=True, allow_expired_certs=False):
         return None
 
     def gpu_validate_claims(gpu_policy, claims, device_index=0):
@@ -1138,6 +1143,23 @@ def _resolve_gpu_verification_mode():
         return "remote"
 
 
+def _resolve_gpu_verify_options():
+    """
+    Return the local-mode verdict options from the service configuration.
+
+    None (the library defaults) when there is no active application context or
+    the installed nvidia_pytools has no ``LocalVerifyOptions``.
+    """
+    try:
+        config = current_app.config
+    except RuntimeError:
+        return None
+    return gpu_verify_options(
+        ocsp_required=config.get("TAS_NVIDIA_GPU_OCSP_REQUIRED", True),
+        allow_expired_certs=config.get("TAS_NVIDIA_GPU_ALLOW_EXPIRED_CERTS", False),
+    )
+
+
 def _resolve_gpu_max_evidence_entries():
     """
     Return the maximum number of GPU evidence entries accepted per request.
@@ -1259,6 +1281,7 @@ def _verify_gpu_evidence_list(redis_client, gpu_list, nonce):
         return False, validation_error, None
 
     gpu_mode = _resolve_gpu_verification_mode()
+    gpu_options = _resolve_gpu_verify_options() if gpu_mode == "local" else None
     gpu_list_sorted = sorted(gpu_list, key=lambda e: e["device-index"])
 
     results = []
@@ -1298,6 +1321,7 @@ def _verify_gpu_evidence_list(redis_client, gpu_list, nonce):
             gpu_policy=None,
             mode=gpu_mode,
             collateral=gpu_collateral,
+            options=gpu_options,
         )
         if not gpu_ok:
             return False, gpu_err, None

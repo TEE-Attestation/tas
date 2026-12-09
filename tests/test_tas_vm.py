@@ -119,6 +119,107 @@ class TestGpuVmVerify:
         if not ok:
             assert "3" in err or "GPU" in err
 
+    @patch("tas.components.gpu_nvidia.nvidia_pytools")
+    @patch("tas.components.gpu_nvidia.GPU_PYTOOLS_AVAILABLE", True)
+    def test_options_forwarded_only_when_given(self, mock_nvidia):
+        """`options` reaches nvidia_pytools when set; the 1.0.0 call shape otherwise."""
+        from tas.components.gpu_nvidia import gpu_vm_verify as direct_verify
+
+        mock_nvidia.verify_gpu_evidence.return_value = (True, MagicMock(), None)
+        options = object()
+
+        direct_verify("gpu-nvidia", self.EVIDENCE_B64, 0, mode="local", options=options)
+        assert mock_nvidia.verify_gpu_evidence.call_args.kwargs["options"] is options
+
+        mock_nvidia.verify_gpu_evidence.reset_mock()
+        direct_verify("gpu-nvidia", self.EVIDENCE_B64, 0, mode="local")
+        assert "options" not in mock_nvidia.verify_gpu_evidence.call_args.kwargs
+
+    @patch("tas.components.gpu_nvidia.nvidia_pytools")
+    @patch("tas.components.gpu_nvidia.GPU_PYTOOLS_AVAILABLE", True)
+    def test_verify_options_built_from_settings(self, mock_nvidia):
+        from tas.components.gpu_nvidia import gpu_verify_options
+
+        options = gpu_verify_options(ocsp_required=False, allow_expired_certs=True)
+        assert options is mock_nvidia.LocalVerifyOptions.return_value
+        mock_nvidia.LocalVerifyOptions.assert_called_once_with(
+            ocsp_required=False, allow_expired_certs=True
+        )
+
+    @patch(
+        "tas.components.gpu_nvidia.nvidia_pytools",
+        MagicMock(spec=["verify_gpu_evidence"]),
+    )
+    @patch("tas.components.gpu_nvidia.GPU_PYTOOLS_AVAILABLE", True)
+    def test_verify_options_none_without_library_support(self):
+        """nvidia_pytools 1.0.0 has no LocalVerifyOptions: the settings are ignored."""
+        from tas.components.gpu_nvidia import gpu_verify_options
+
+        assert gpu_verify_options(ocsp_required=False) is None
+
+    @patch("tas.components.gpu_nvidia.GPU_PYTOOLS_AVAILABLE", False)
+    def test_verify_options_none_when_unavailable(self):
+        from tas.components.gpu_nvidia import gpu_verify_options
+
+        assert gpu_verify_options() is None
+
+
+class TestGpuVerifyOptionsResolution:
+    """The configured verdict settings reach gpu_vm_verify in local mode only."""
+
+    @staticmethod
+    def _make_envelope(raw_bytes):
+        inner_b64 = base64.b64encode(raw_bytes).decode()
+        envelope = json.dumps({"evidence": inner_b64})
+        return base64.b64encode(envelope.encode()).decode()
+
+    def test_reads_settings_from_app_config(self):
+        from flask import Flask
+
+        from tas.tas_vm import _resolve_gpu_verify_options
+
+        app = Flask(__name__)
+        app.config["TAS_NVIDIA_GPU_OCSP_REQUIRED"] = False
+        app.config["TAS_NVIDIA_GPU_ALLOW_EXPIRED_CERTS"] = True
+        with app.app_context(), patch("tas.tas_vm.gpu_verify_options") as mock_opts:
+            assert _resolve_gpu_verify_options() is mock_opts.return_value
+        mock_opts.assert_called_once_with(ocsp_required=False, allow_expired_certs=True)
+
+    def test_library_defaults_without_app_context(self):
+        from tas.tas_vm import _resolve_gpu_verify_options
+
+        with patch("tas.tas_vm.gpu_verify_options") as mock_opts:
+            assert _resolve_gpu_verify_options() is None
+        mock_opts.assert_not_called()
+
+    @pytest.mark.parametrize("mode, expected", [("local", "OPTS"), ("remote", None)])
+    def test_options_passed_in_local_mode_only(self, mode, expected):
+        from flask import Flask
+
+        from tas.tas_vm import _verify_gpu_evidence_list
+
+        app = Flask(__name__)
+        app.config["TAS_NVIDIA_GPU_VERIFICATION_MODE"] = mode
+        gpu_list = [
+            {
+                "type": "gpu-nvidia",
+                "evidence": self._make_envelope(b"gpu0"),
+                "device-index": 0,
+            }
+        ]
+        with (
+            app.app_context(),
+            patch("tas.tas_vm.gpu_verify_options", return_value="OPTS"),
+            patch("tas.tas_vm.gpu_get_collateral_refs", return_value=None),
+            patch(
+                "tas.tas_vm.gpu_vm_verify", return_value=(True, None, None)
+            ) as mock_gpu,
+        ):
+            ok, err, results = _verify_gpu_evidence_list(MagicMock(), gpu_list, "n")
+        assert (ok, err) == (True, None)
+        assert len(results) == 1
+        assert mock_gpu.call_args.kwargs["options"] == expected
+
 
 # ── vm_verify input validation tests ────────────────────────────────
 

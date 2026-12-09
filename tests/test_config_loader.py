@@ -193,6 +193,8 @@ def test_gpu_settings_defaults(monkeypatch):
     app = new_app()
     load_configuration(app)
     assert app.config["TAS_NVIDIA_GPU_VERIFICATION_MODE"] == "remote"
+    assert app.config["TAS_NVIDIA_GPU_OCSP_REQUIRED"] is True
+    assert app.config["TAS_NVIDIA_GPU_ALLOW_EXPIRED_CERTS"] is False
     assert app.config["TAS_GPU_MAX_EVIDENCE_ENTRIES"] == 16
 
 
@@ -251,10 +253,14 @@ def test_postgresql_timeouts_must_be_positive_integers(monkeypatch, key, value):
 def test_gpu_settings_env_overrides(monkeypatch):
     _set_required_keys(monkeypatch)
     monkeypatch.setenv("TAS_NVIDIA_GPU_VERIFICATION_MODE", "local")
+    monkeypatch.setenv("TAS_NVIDIA_GPU_OCSP_REQUIRED", "false")
+    monkeypatch.setenv("TAS_NVIDIA_GPU_ALLOW_EXPIRED_CERTS", "true")
     monkeypatch.setenv("TAS_GPU_MAX_EVIDENCE_ENTRIES", "32")
     app = new_app()
     load_configuration(app)
     assert app.config["TAS_NVIDIA_GPU_VERIFICATION_MODE"] == "local"
+    assert app.config["TAS_NVIDIA_GPU_OCSP_REQUIRED"] is False
+    assert app.config["TAS_NVIDIA_GPU_ALLOW_EXPIRED_CERTS"] is True
     assert app.config["TAS_GPU_MAX_EVIDENCE_ENTRIES"] == 32
 
 
@@ -265,6 +271,8 @@ def test_gpu_settings_file_overrides(tmp_path, monkeypatch):
         textwrap.dedent(
             """
             TAS_NVIDIA_GPU_VERIFICATION_MODE: "local"
+            TAS_NVIDIA_GPU_OCSP_REQUIRED: false
+            TAS_NVIDIA_GPU_ALLOW_EXPIRED_CERTS: true
             TAS_GPU_MAX_EVIDENCE_ENTRIES: 8
             """
         )
@@ -273,6 +281,8 @@ def test_gpu_settings_file_overrides(tmp_path, monkeypatch):
     app = new_app()
     load_configuration(app)
     assert app.config["TAS_NVIDIA_GPU_VERIFICATION_MODE"] == "local"
+    assert app.config["TAS_NVIDIA_GPU_OCSP_REQUIRED"] is False
+    assert app.config["TAS_NVIDIA_GPU_ALLOW_EXPIRED_CERTS"] is True
     assert app.config["TAS_GPU_MAX_EVIDENCE_ENTRIES"] == 8
 
 
@@ -296,6 +306,18 @@ def test_invalid_gpu_max_evidence_entries_rejected(monkeypatch, bad_max):
     with pytest.raises(
         RuntimeError, match="TAS_GPU_MAX_EVIDENCE_ENTRIES must be a positive integer"
     ):
+        load_configuration(app)
+
+
+@pytest.mark.parametrize(
+    "key", ["TAS_NVIDIA_GPU_OCSP_REQUIRED", "TAS_NVIDIA_GPU_ALLOW_EXPIRED_CERTS"]
+)
+@pytest.mark.parametrize("bad_value", ["yes", "1", "0", "", "null", "[true]"])
+def test_invalid_gpu_verdict_settings_rejected(monkeypatch, key, bad_value):
+    _set_required_keys(monkeypatch)
+    monkeypatch.setenv(key, bad_value)
+    app = new_app()
+    with pytest.raises(RuntimeError, match=f"{key} must be true or false"):
         load_configuration(app)
 
 

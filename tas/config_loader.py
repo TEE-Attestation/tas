@@ -34,6 +34,8 @@ KNOWN_TAS_KEYS = {
     "TAS_MANAGEMENT_API_KEY_MIN_LENGTH",
     "TAS_NONCE_EXPIRATION_SECONDS",
     "TAS_NVIDIA_GPU_VERIFICATION_MODE",
+    "TAS_NVIDIA_GPU_OCSP_REQUIRED",
+    "TAS_NVIDIA_GPU_ALLOW_EXPIRED_CERTS",
     "TAS_GPU_MAX_EVIDENCE_ENTRIES",
     "TAS_REDIS_HOST",
     "TAS_REDIS_PORT",
@@ -435,6 +437,10 @@ def load_configuration(app):
         raise RuntimeError(
             "TAS_NVIDIA_GPU_VERIFICATION_MODE must be 'remote' or 'local'"
         )
+    for key in ("TAS_NVIDIA_GPU_OCSP_REQUIRED", "TAS_NVIDIA_GPU_ALLOW_EXPIRED_CERTS"):
+        if not isinstance(app.config.get(key), bool):
+            logger.error(f"Invalid {key}: {app.config.get(key)!r}")
+            raise RuntimeError(f"{key} must be true or false")
     gpu_max = app.config.get("TAS_GPU_MAX_EVIDENCE_ENTRIES", 16)
     if isinstance(gpu_max, bool) or not isinstance(gpu_max, int) or gpu_max < 1:
         logger.error(f"Invalid TAS_GPU_MAX_EVIDENCE_ENTRIES: {gpu_max!r}")

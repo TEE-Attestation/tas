@@ -82,6 +82,13 @@ TAS_ENFORCE_SIGNED_POLICIES: true
 #   "local"  - verify locally with nvidia_pytools (RIMs cached in Redis)
 #TAS_NVIDIA_GPU_VERIFICATION_MODE: "remote"
 
+# Local-mode verdict (nvidia_pytools >= 1.1.0; ignored by 1.0.0, see
+# docs/COMPATIBILITY.md). By default verification fails when a certificate's
+# OCSP status cannot be established as good, or when a device or RIM signing
+# certificate chain has expired. Loosen only when you understand the exposure.
+#TAS_NVIDIA_GPU_OCSP_REQUIRED: true
+#TAS_NVIDIA_GPU_ALLOW_EXPIRED_CERTS: false
+
 # Maximum number of GPU evidence entries accepted per attestation request.
 # Raise MAX_CONTENT_LENGTH (and, for the certify flow,
 # TAS_CERT_EVIDENCE_DIGEST_MAX_ENTRIES) alongside this for large multi-GPU hosts.

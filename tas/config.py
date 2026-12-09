@@ -37,6 +37,10 @@ class BaseConfig:
     TAS_MANAGEMENT_API_KEY_MIN_LENGTH = 64
     TAS_NONCE_EXPIRATION_SECONDS = 120
     TAS_NVIDIA_GPU_VERIFICATION_MODE = "remote"  # "remote" (NRAS) or "local"
+    # Local-mode verdict (nvidia_pytools >= 1.1.0): fail verification on OCSP
+    # problems and on expired certificate chains unless loosened here.
+    TAS_NVIDIA_GPU_OCSP_REQUIRED = True
+    TAS_NVIDIA_GPU_ALLOW_EXPIRED_CERTS = False
     # Maximum number of GPU evidence entries accepted in a single attestation
     # request. Bounds the per-request verification work (and, in local mode,
     # collateral fetches). Raise MAX_CONTENT_LENGTH alongside this for large
