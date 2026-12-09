@@ -228,6 +228,12 @@ class TestPolicyStoreCodebaseConsumers:
         assert tas_vm.get_domain_policy_from_redis is tas_vm.get_domain_policy
 
         store.create(POLICY_NAMESPACE, "corrupt-sec", "{not-valid-json")
+        # Valid JSON that is not an object: must be rejected, not indexed into.
+        store.create(POLICY_NAMESPACE, "scalar-sec", "123")
+        store.create(CERTIFY_POLICY_NAMESPACE, "list-cert", '["x"]')
+        store.create(DOMAIN_POLICY_NAMESPACE, "bool-dom", "true")
+        # Nested too deeply to parse: json.loads raises RecursionError.
+        store.create(POLICY_NAMESPACE, "deep-sec", "[" * 200_000)
         store.create(
             POLICY_NAMESPACE,
             "unsigned-sec",
@@ -342,6 +348,14 @@ class TestPolicyStoreCodebaseConsumers:
 
             with pytest.raises(ValueError, match="Invalid policy format"):
                 tas_vm.get_policy(store, "corrupt-sec")
+            with pytest.raises(ValueError, match="Invalid policy format"):
+                tas_vm.get_policy(store, "scalar-sec")
+            with pytest.raises(ValueError, match="Invalid policy format"):
+                tas_vm.get_policy(store, "deep-sec")
+            with pytest.raises(ValueError, match="Invalid certify policy format"):
+                tas_vm.get_certify_policy(store, "list-cert")
+            with pytest.raises(ValueError, match="Invalid domain policy format"):
+                tas_vm.get_domain_policy(store, "bool-dom")
             with pytest.raises(ValueError, match="Policy not signed"):
                 tas_vm.get_policy(store, "unsigned-sec")
             with pytest.raises(ValueError, match="Certify policy not signed"):

@@ -308,6 +308,8 @@ def validate_policy_metadata(policy, require_key_id=True):
         return False, "Policy must contain 'metadata' section"
     if "validation_rules" not in policy:
         return False, "Policy must contain 'validation_rules' section"
+    if not isinstance(policy["validation_rules"], dict):
+        return False, "Policy 'validation_rules' must be an object"
 
     metadata = policy["metadata"]
     if not isinstance(metadata, dict):

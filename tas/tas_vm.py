@@ -704,8 +704,14 @@ def _load_signed_object(
 
     try:
         obj = json.loads(approved.document)
-    except json.JSONDecodeError as e:
+    except (ValueError, RecursionError) as e:
+        # RecursionError: nested too deeply; ValueError also covers bad encodings.
         logger.error(f"Failed to parse {kind.lower()} JSON: {e}")
+        raise ValueError(f"Invalid {kind.lower()} format")
+    if not isinstance(obj, dict):
+        logger.error(
+            f"{kind} '{qualified_key}' is not a JSON object: {type(obj).__name__}"
+        )
         raise ValueError(f"Invalid {kind.lower()} format")
 
     enforce = current_app.config.get("TAS_ENFORCE_SIGNED_POLICIES", True)
@@ -1516,6 +1522,17 @@ def verify(
     gpu_component_policy, policy_error = _extract_gpu_component_policy(policy_json)
     if policy_error:
         return False, policy_error
+
+    # Likewise the TEE rules: the verifiers index into validation_rules, so a
+    # non-object value is a misconfigured policy, not an absence of rules.
+    if "validation_rules" in policy_json and not isinstance(
+        policy_json["validation_rules"], dict
+    ):
+        logger.error(
+            "Policy 'validation_rules' section is malformed: expected object, got "
+            f"{type(policy_json['validation_rules']).__name__}"
+        )
+        return False, "Policy 'validation_rules' section is malformed"
 
     # Validate: if GPU policy requires GPUs but none were provided
     if gpu_component_policy and not gpu_list:

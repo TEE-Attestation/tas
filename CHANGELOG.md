@@ -39,6 +39,10 @@ All notable changes to this project are documented here. The format follows
 - `get_secret` answers HTTP 400 for a `policy-id` that is not a string or has
   characters a stored policy id cannot contain (anything outside
   `A-Za-z0-9_.-`), instead of passing it to the policy store.
+- A stored policy document that is valid JSON but not an object is reported
+  as an invalid policy, and a policy whose `validation_rules` is not an object
+  is rejected at store time and fails verification closed; both previously
+  raised (HTTP 500) when read.
 
 ## [1.0.0] - 2026-12-01
 

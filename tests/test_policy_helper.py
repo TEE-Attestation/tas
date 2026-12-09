@@ -553,6 +553,17 @@ class TestValidatePolicyMetadataComponents:
         assert ok is False
         assert err == "Policy 'components.gpu' must be a non-empty object"
 
+    @pytest.mark.parametrize("rules", ["x", ["tcb"], 1, True, None])
+    def test_non_object_validation_rules_rejected(self, rules):
+        from tas.policy_helper import validate_policy_metadata
+
+        policy = _policy_with()
+        policy["validation_rules"] = rules
+        assert validate_policy_metadata(policy) == (
+            False,
+            "Policy 'validation_rules' must be an object",
+        )
+
     def test_metadata_validation_passes_well_formed_components(self):
         from tas.policy_helper import validate_policy_metadata
 
