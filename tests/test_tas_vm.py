@@ -1642,6 +1642,38 @@ class TestVmVerifyGpuPolicy:
         mock_validate.assert_not_called()
         mock_sev.assert_not_called()
 
+    @patch("tas.tas_vm.tdx_vm_verify")
+    @patch("tas.tas_vm.sev_vm_verify")
+    def test_vm_verify_fails_closed_on_malformed_validation_rules(
+        self, mock_sev, mock_tdx
+    ):
+        """A non-object validation_rules section never reaches a TEE verifier.
+
+        Regression test: tdx_vm_verify indexed into it and raised an
+        AttributeError (HTTP 500).
+        """
+        for tee_type, policy_type in (("amd-sev-snp", "SEV"), ("intel-tdx", "TDX")):
+            for rules in ("x", ["tcb"], 1, True, None):
+                policy = {
+                    "metadata": {"policy_type": policy_type, "key_id": "k"},
+                    "validation_rules": rules,
+                }
+                with patch("tas.tas_vm.get_policy", return_value=(policy, "k")):
+                    ok, key_id, err = vm_verify(
+                        MagicMock(),
+                        MagicMock(),
+                        self.NONCE,
+                        tee_type,
+                        self.TEE_EVIDENCE_B64,
+                        self.KEY_ID,
+                        wrapping_key=self.WRAPPING_KEY,
+                        report_data_binding=True,
+                    )
+                assert (ok, key_id) == (False, None), f"{tee_type} {rules!r}"
+                assert err == "Policy 'validation_rules' section is malformed"
+        mock_sev.assert_not_called()
+        mock_tdx.assert_not_called()
+
     @patch("tas.tas_vm.gpu_validate_claims", return_value=(True, None))
     @patch("tas.tas_vm.gpu_vm_verify", return_value=(True, MagicMock(), None))
     @patch("tas.tas_vm.sev_vm_verify")
