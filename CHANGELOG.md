@@ -43,6 +43,10 @@ All notable changes to this project are documented here. The format follows
   as an invalid policy, and a policy whose `validation_rules` is not an object
   is rejected at store time and fails verification closed; both previously
   raised (HTTP 500) when read.
+- Malformed Intel TDX evidence, or a failure to obtain its collateral, is a
+  verification failure. Quote parsing, FMSPC extraction and collateral
+  retrieval ran outside `tdx_vm_verify`'s exception handling, so any
+  authenticated client could trigger an HTTP 500 with garbage evidence.
 
 ## [1.0.0] - 2026-12-01
 

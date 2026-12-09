@@ -955,54 +955,67 @@ def tdx_vm_verify(
     if not decoded_evidence:
         return False, "Decoded TEE evidence is empty"
 
-    quote = tdx.Quote.unpack(decoded_evidence)
+    # Everything up to the policy check runs on attacker-supplied bytes
+    # (quote parsing, the PCK chain, collateral retrieval and verification);
+    # any failure is a denial, as in sev_vm_verify, never an exception.
+    try:
+        quote = tdx.Quote.unpack(decoded_evidence)
 
-    update = (
-        policy_json.get("validation_rules", {}).get("tcb", {}).get("update", "standard")
-    )
-    policy = tdx.AttestationPolicy(policy_json)
+        update = (
+            policy_json.get("validation_rules", {})
+            .get("tcb", {})
+            .get("update", "standard")
+        )
+        policy = tdx.AttestationPolicy(policy_json)
 
-    # Extract FMSPC from quote to fetch collateral
-    pck_cert_chain = quote.signature_data.qe_cert_data.pck_cert_chain
-    sgx_exts = pck_cert_chain.get_sgx_extensions()
-    fmspc_hex = sgx_exts["FMSPC"].hex()
-    logger.debug(f"FMSPC: {fmspc_hex}")
-    fmspc = tdx.fetch.validate_fmspc(fmspc_hex)
+        # Extract FMSPC from quote to fetch collateral
+        pck_cert_chain = quote.signature_data.qe_cert_data.pck_cert_chain
+        sgx_exts = pck_cert_chain.get_sgx_extensions()
+        fmspc_hex = sgx_exts["FMSPC"].hex()
+        logger.debug(f"FMSPC: {fmspc_hex}")
+        fmspc = tdx.fetch.validate_fmspc(fmspc_hex)
 
-    collateral = tdx_get_collateral_from_redis(redis_client, fmspc, update)
-    if collateral is None:
-        logger.info("No collateral found in Redis, fetching from Intel KDS")
-        # Get cert and CRL materials from Intel KDS
-        root_cert = tdx.fetch.request_root_ca_certificate()
-        leaf_crl = tdx.fetch.request_pck_crl()
-        root_crl = tdx.fetch.request_root_ca_crl(root_cert)
-        # Get raw QE response and parse
-        qe_identity_raw, qe_certs_string = tdx.fetch.request_qe_identity(update)
-        qe_certs_string_decoded = unquote(qe_certs_string)
-        qe_certs = x509.load_pem_x509_certificates(qe_certs_string_decoded.encode())
-        # Get raw TCB info and parse
-        tcb_info_raw, tcb_certs_string = tdx.fetch.request_tcb_info(fmspc, update)
-        tcb_certs_string_decoded = unquote(tcb_certs_string)
-        tcb_certs = x509.load_pem_x509_certificates(tcb_certs_string_decoded.encode())
-        collateral = {
-            "root_cert": root_cert,
-            "root_crl": root_crl,
-            "leaf_crl": leaf_crl,
-            "qe_identity_raw": qe_identity_raw,
-            "qe_identity_certs": qe_certs,
-            "tcb_info_raw": tcb_info_raw,
-            "tcb_info_certs": tcb_certs,
-            "sgx_extensions": sgx_exts,
-            "fmspc": fmspc,
-            "update": update,
-        }
-        tdx_save_collateral_to_redis(redis_client, fmspc, update, collateral)
+        collateral = tdx_get_collateral_from_redis(redis_client, fmspc, update)
+        if collateral is None:
+            logger.info("No collateral found in Redis, fetching from Intel KDS")
+            # Get cert and CRL materials from Intel KDS
+            root_cert = tdx.fetch.request_root_ca_certificate()
+            leaf_crl = tdx.fetch.request_pck_crl()
+            root_crl = tdx.fetch.request_root_ca_crl(root_cert)
+            # Get raw QE response and parse
+            qe_identity_raw, qe_certs_string = tdx.fetch.request_qe_identity(update)
+            qe_certs_string_decoded = unquote(qe_certs_string)
+            qe_certs = x509.load_pem_x509_certificates(qe_certs_string_decoded.encode())
+            # Get raw TCB info and parse
+            tcb_info_raw, tcb_certs_string = tdx.fetch.request_tcb_info(fmspc, update)
+            tcb_certs_string_decoded = unquote(tcb_certs_string)
+            tcb_certs = x509.load_pem_x509_certificates(
+                tcb_certs_string_decoded.encode()
+            )
+            collateral = {
+                "root_cert": root_cert,
+                "root_crl": root_crl,
+                "leaf_crl": leaf_crl,
+                "qe_identity_raw": qe_identity_raw,
+                "qe_identity_certs": qe_certs,
+                "tcb_info_raw": tcb_info_raw,
+                "tcb_info_certs": tcb_certs,
+                "sgx_extensions": sgx_exts,
+                "fmspc": fmspc,
+                "update": update,
+            }
+            tdx_save_collateral_to_redis(redis_client, fmspc, update, collateral)
 
-    collateral["sgx_extensions"] = sgx_exts
-    _, tcb_dict, combined_status = tdx.verify.perform_verification_checks(
-        quote, collateral
-    )
-    logger.info(f"TDX combined status: {combined_status}")
+        collateral["sgx_extensions"] = sgx_exts
+        _, tcb_dict, combined_status = tdx.verify.perform_verification_checks(
+            quote, collateral
+        )
+        logger.info(f"TDX combined status: {combined_status}")
+    except Exception as e:
+        # The detail stays in the log: the certify route returns this message.
+        logger.error(f"TDX verification failed: {e}")
+        log_function_exit("tdx_vm_verify", "failure")
+        return False, "TDX verification failed"
 
     # Use provided report_data or fall back to nonce
     if expected_report_data is not None:
