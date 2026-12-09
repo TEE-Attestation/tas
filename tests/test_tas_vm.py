@@ -390,6 +390,112 @@ class TestVmVerifyReportDataBinding:
         assert call_kwargs.kwargs["expected_report_data"] == expected
 
 
+# ── tdx_vm_verify fails closed ──────────────────────────────────────
+
+
+class TestTdxVerifierFailsClosed:
+    """Malformed TDX evidence is a denial, not an exception.
+
+    Regression tests: quote parsing, FMSPC extraction and collateral retrieval
+    ran outside the verifier's try block, so any API-key holder could trigger
+    an HTTP 500 with ``tee-type: intel-tdx`` and garbage evidence.
+    """
+
+    POLICY = {
+        "metadata": {"policy_type": "TDX", "key_id": "k"},
+        "validation_rules": {},
+    }
+
+    @pytest.mark.parametrize("evidence", [b"\x01", b"\x00" * 1184, b"\xff" * 5000])
+    def test_malformed_quote_is_a_denial(self, evidence):
+        from tas.tas_vm import tdx_vm_verify
+
+        with patch("tas.tas_vm.tdx_get_collateral_from_redis") as cache:
+            ok, err = tdx_vm_verify(MagicMock(), "n" * 64, evidence, self.POLICY)
+
+        assert (ok, err) == (False, "TDX verification failed")
+        cache.assert_not_called()
+
+    @pytest.mark.parametrize("rules", [{"tcb": "x"}, {"tcb": ["update"]}])
+    def test_malformed_nested_rules_are_a_denial(self, rules):
+        from tas.tas_vm import tdx_vm_verify
+
+        policy = {**self.POLICY, "validation_rules": rules}
+        with patch("tas.tas_vm.tdx.Quote.unpack", return_value=MagicMock()):
+            ok, err = tdx_vm_verify(MagicMock(), "n" * 64, b"\x01", policy)
+
+        assert (ok, err) == (False, "TDX verification failed")
+
+    def test_collateral_failure_is_a_denial_without_detail(self):
+        from tas.tas_vm import tdx_vm_verify
+
+        quote = MagicMock()
+        with (
+            patch("tas.tas_vm.tdx.Quote.unpack", return_value=quote),
+            patch("tas.tas_vm.tdx.fetch.validate_fmspc", return_value="00606a000000"),
+            patch("tas.tas_vm.tdx_get_collateral_from_redis", return_value=None),
+            patch(
+                "tas.tas_vm.tdx.fetch.request_root_ca_certificate",
+                side_effect=ConnectionError("proxy.internal:3128 unreachable"),
+            ),
+        ):
+            ok, err = tdx_vm_verify(MagicMock(), "n" * 64, b"\x01", self.POLICY)
+
+        # The certify route returns this string to the client.
+        assert (ok, err) == (False, "TDX verification failed")
+
+    @pytest.mark.parametrize("cached", [True, False])
+    def test_well_formed_evidence_still_reaches_policy_validation(self, cached):
+        """Pins the control flow that now sits inside the try block."""
+        from tas.tas_vm import tdx_vm_verify
+
+        quote, policy = MagicMock(), MagicMock()
+        policy.validate_quote.return_value = True
+        collateral = {"root_cert": "cached"} if cached else None
+        with (
+            patch("tas.tas_vm.tdx.Quote.unpack", return_value=quote),
+            patch("tas.tas_vm.tdx.AttestationPolicy", return_value=policy),
+            patch("tas.tas_vm.tdx.fetch") as fetch,
+            patch("tas.tas_vm.x509.load_pem_x509_certificates", return_value=["c"]),
+            patch("tas.tas_vm.tdx_get_collateral_from_redis", return_value=collateral),
+            patch("tas.tas_vm.tdx_save_collateral_to_redis") as save,
+            patch(
+                "tas.tas_vm.tdx.verify.perform_verification_checks",
+                return_value=(None, {"tcb": "ok"}, "UpToDate"),
+            ) as checks,
+        ):
+            fetch.validate_fmspc.return_value = "00606a000000"
+            fetch.request_qe_identity.return_value = ("qe-raw", "qe-certs")
+            fetch.request_tcb_info.return_value = ("tcb-raw", "tcb-certs")
+            ok, err = tdx_vm_verify(
+                MagicMock(), "n" * 64, b"\x01", self.POLICY, expected_report_data=b"rd"
+            )
+
+        assert (ok, err) == (True, None)
+        checked_quote, checked_collateral = checks.call_args.args
+        assert checked_quote is quote
+        assert "sgx_extensions" in checked_collateral
+        assert fetch.request_root_ca_certificate.called is not cached
+        assert save.called is not cached
+        policy.validate_quote.assert_called_once_with(quote, {"tcb": "ok"}, b"rd")
+
+    def test_vm_verify_reports_malformed_tdx_evidence_as_failure(self):
+        evidence_b64 = base64.b64encode(b"\x00" * 1184).decode()
+        with patch("tas.tas_vm.get_policy", return_value=(self.POLICY, "k")):
+            ok, key_id, err = vm_verify(
+                MagicMock(),
+                MagicMock(),
+                "n" * 64,
+                "intel-tdx",
+                evidence_b64,
+                "k",
+                wrapping_key=b"\x11" * 16,
+                report_data_binding=True,
+            )
+
+        assert (ok, key_id, err) == (False, None, "TDX verification failed")
+
+
 # ── vm_verify return value propagation tests ────────────────────────
 
 
