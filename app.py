@@ -80,9 +80,11 @@ logger.info("TAS application initialized successfully")
 @app.before_request
 def log_request_info():
     logger.info(f"Request: {request.method} {request.path} from {request.remote_addr}")
-    if request.is_json and request.get_json():
+    # Logging must never decide the response: tolerate bodies that are not
+    # JSON objects and leave rejecting them to the route.
+    data = request.get_json(silent=True) if request.is_json else None
+    if isinstance(data, dict):
         # Log request data without sensitive fields
-        data = request.get_json()
         safe_data = {
             k: v
             for k, v in data.items()

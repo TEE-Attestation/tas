@@ -156,3 +156,39 @@ class TestRequestSizeLimits:
         assert resp.status_code == 413
         data = resp.get_json()
         assert "error" in data
+
+
+class TestDeeplyNestedJson:
+    """JSON too deep to parse is a malformed body, not a server error.
+
+    Regression tests: json.loads raises RecursionError, which get_json() does
+    not treat as a parse failure, so a few kilobytes of ``[`` were an HTTP 500.
+    """
+
+    BODY = "[" * 200_000
+
+    @pytest.fixture(autouse=True)
+    def routes(self, app):
+        @app.route("/json", methods=["POST"])
+        def json_body():
+            return jsonify({"type": type(request.get_json()).__name__}), 200
+
+        @app.route("/json-silent", methods=["POST"])
+        def json_body_silent():
+            return jsonify({"body": request.get_json(silent=True)}), 200
+
+    def test_strict_parse_returns_400(self, client):
+        resp = client.post("/json", data=self.BODY, content_type="application/json")
+        assert resp.status_code == 400
+
+    def test_silent_parse_returns_none(self, client):
+        resp = client.post(
+            "/json-silent", data=self.BODY, content_type="application/json"
+        )
+        assert resp.status_code == 200
+        assert resp.get_json() == {"body": None}
+
+    def test_ordinary_json_is_unaffected(self, client):
+        resp = client.post("/json", json={"a": [1, {"b": 2}]})
+        assert resp.status_code == 200
+        assert resp.get_json() == {"type": "dict"}

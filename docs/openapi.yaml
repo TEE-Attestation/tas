@@ -61,6 +61,7 @@ components:
           description: TEE attestation evidence (base64 encoded)
         policy-id:
           type: string
+          pattern: '^[A-Za-z0-9_.-]+$'
           description: Policy identifier for attestation
         report-data-binding:
           type: boolean
