@@ -341,7 +341,7 @@ class TestNonceRedisRouting:
             "tee-type": "amd-sev-snp",
             "nonce": VALID_NONCE,
             "tee-evidence": "evidence",
-            "policy-id": "policy:test",
+            "policy-id": "policy-test",
             "report-data-binding": True,
             "wrapping-key": _TEST_WRAPPING_KEY_B64,
         }
@@ -423,7 +423,7 @@ class TestNonceRedisRouting:
             "tee-type": "amd-sev-snp",
             "nonce": f'"{VALID_NONCE}"',
             "tee-evidence": "evidence",
-            "policy-id": "policy:sev:test-policy",
+            "policy-id": "test-policy",
             "report-data-binding": True,
             "wrapping-key": _TEST_WRAPPING_KEY_B64,
         }

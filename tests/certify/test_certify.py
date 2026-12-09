@@ -222,6 +222,32 @@ def test_certify_nonce_replay_rejected(test_client, monkeypatch):
     assert second.json["error"] == "Invalid or expired nonce"
 
 
+@pytest.mark.parametrize("body", ["123", '"abc"', '["x"]', "true"])
+def test_certify_rejects_non_object_body(test_client, body):
+    """Regression test: a non-dict JSON body previously raised an AttributeError."""
+    response = test_client.post(
+        "/alphav1/certify",
+        data=body,
+        content_type="application/json",
+        headers=API_HEADERS,
+    )
+
+    assert response.status_code == 400
+    assert response.json == {"error": "Request body must be a JSON object"}
+
+
+@pytest.mark.parametrize("body", ["123", '"abc"', '["x"]', "true", "[" * 200_000])
+def test_request_logging_tolerates_non_object_json(test_client, body):
+    """The app's before_request logger parsed every JSON body and ran
+    ``data.items()`` on it, so a non-object or unparsably deep body was a 500 on
+    every route, before authentication."""
+    response = test_client.post(
+        "/kb/v0/get_secret", data=body, content_type="application/json"
+    )
+
+    assert response.status_code == 401
+
+
 def test_certify_accepts_json_quoted_nonce(test_client, monkeypatch):
     """A JSON-quoted nonce is unwrapped once and the bare nonce is used for binding."""
     import tas.certify.routes as cert_routes

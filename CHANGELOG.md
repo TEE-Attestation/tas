@@ -29,6 +29,17 @@ All notable changes to this project are documented here. The format follows
   Upcoming Changes section is gone; the `/policy/v0/*` deprecation is still
   documented in the API table.
 
+### Fixed
+
+- A JSON request body that is not an object (for example `123` or `["x"]`),
+  or that is nested too deeply to parse, is rejected with HTTP 400. Previously
+  the request-logging hook, and the `get_secret` and `certify` routes, raised
+  on it and answered HTTP 500 — the hook did so on every route, before
+  authentication.
+- `get_secret` answers HTTP 400 for a `policy-id` that is not a string or has
+  characters a stored policy id cannot contain (anything outside
+  `A-Za-z0-9_.-`), instead of passing it to the policy store.
+
 ## [1.0.0] - 2026-12-01
 
 First tagged release of the TEE Attestation Service. Released together with

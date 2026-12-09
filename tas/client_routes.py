@@ -18,6 +18,7 @@ from flask import Blueprint, current_app, jsonify, request
 from .auth import authenticate_request
 from .exceptions import KBMResponseError, KBMUnavailableError
 from .nonce import normalize_nonce, store_nonce, validate_nonce
+from .policy_helper import validate_key_component
 from .tas_logging import get_logger
 from .tas_vm import vm_verify
 from .wrapping_key import load_rsa_public_key
@@ -85,6 +86,9 @@ def get_secret():
     if not data:
         logger.error("Secret request missing JSON body")
         return jsonify({"error": "Request body is required"}), 400
+    if not isinstance(data, dict):
+        logger.error("Secret request body is not a JSON object")
+        return jsonify({"error": "Request body must be a JSON object"}), 400
 
     # Validate the "tee-type" field early
     tee_type = data.get("tee-type")
@@ -117,6 +121,15 @@ def get_secret():
     if not policy_id:
         logger.error("Secret request missing policy ID")
         return jsonify({"error": "Policy ID is required"}), 400
+    if not isinstance(policy_id, str):
+        logger.error("Secret request policy ID is not a string")
+        return jsonify({"error": "Policy ID must be a string"}), 400
+    # Stored ids are limited to this character set, so anything else can never
+    # match; reject it before it reaches a policy store backend.
+    is_valid, error = validate_key_component(policy_id, "policy-id")
+    if not is_valid:
+        logger.error("Secret request policy ID contains invalid characters")
+        return jsonify({"error": error}), 400
 
     # Log the fields for debugging
     logger.debug(f"Received TEE evidence: {tee_evidence}")

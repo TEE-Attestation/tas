@@ -45,7 +45,7 @@ def _request_body():
         "tee-type": "amd-sev-snp",
         "nonce": "nonce-value",
         "tee-evidence": "evidence",
-        "policy-id": "policy:test",
+        "policy-id": "policy-test",
         "report-data-binding": True,
         "wrapping-key": base64.b64encode(public_key).decode("ascii"),
     }
@@ -446,7 +446,7 @@ def test_secret_checks_report_data_binding(app, client, report_binding):
         {
             "metadata": {
                 "policy_type": "SEV",
-                "policy_id": "policy:test",
+                "policy_id": "policy-test",
                 "key_id": "bound-secret",
             },
             "validation_rules": {},
@@ -503,7 +503,7 @@ def test_secret_accepts_quoted_agent_nonce_and_binds_unquoted(app, client):
         {
             "metadata": {
                 "policy_type": "SEV",
-                "policy_id": "policy:test",
+                "policy_id": "policy-test",
                 "key_id": "bound-secret",
             },
             "validation_rules": {},
@@ -543,6 +543,48 @@ def _post_secret_with(client, **extra):
     body = _request_body()
     body.update(extra)
     return client.post("/kb/v0/get_secret", json=body)
+
+
+@pytest.mark.parametrize("body", ["123", '"abc"', '["x"]', "true"])
+def test_non_object_body_returns_400(app, client, patched_route_dependencies, body):
+    """A JSON body that is not an object is a client error.
+
+    Regression test: a non-dict body previously hit ``data.get("tee-type")`` and
+    raised an AttributeError (HTTP 500).
+    """
+    response = client.post(
+        "/kb/v0/get_secret", data=body, content_type="application/json"
+    )
+
+    assert response.status_code == 400
+    assert response.get_json() == {"error": "Request body must be a JSON object"}
+    patched_route_dependencies.assert_not_called()
+
+
+@pytest.mark.parametrize("policy_id", [123, True, ["policy"], {"id": "policy"}])
+def test_non_string_policy_id_returns_400(
+    app, client, patched_route_dependencies, policy_id
+):
+    response = _post_secret_with(client, **{"policy-id": policy_id})
+
+    assert response.status_code == 400
+    assert response.get_json() == {"error": "Policy ID must be a string"}
+    patched_route_dependencies.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "policy_id", ["policy:test", "a/b", "../p", "p 1", "p\x00", "p*", "p\n"]
+)
+def test_policy_id_outside_the_stored_character_set_returns_400(
+    app, client, patched_route_dependencies, policy_id
+):
+    """Stored policy ids are limited to ``[A-Za-z0-9_.-]``; nothing else is
+    looked up (a NUL byte, for one, is a driver error on PostgreSQL)."""
+    response = _post_secret_with(client, **{"policy-id": policy_id})
+
+    assert response.status_code == 400
+    assert response.get_json()["error"].startswith("Invalid policy-id.")
+    patched_route_dependencies.assert_not_called()
 
 
 @pytest.mark.parametrize(
