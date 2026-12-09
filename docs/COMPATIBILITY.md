@@ -23,6 +23,12 @@ Every TAS release adds a row to the first table (see [RELEASING.md](../RELEASING
   below; a component that needs something newer says so in its release notes.
 - The `tas_agent` 1.0.0 `.deb` requires glibc ≥ 2.39 (Ubuntu 24.04 or newer,
   Debian 13 or newer).
+- `TAS_NVIDIA_GPU_OCSP_REQUIRED` and `TAS_NVIDIA_GPU_ALLOW_EXPIRED_CERTS`
+  need nvidia_pytools ≥ 1.1.0. With 1.0.0 they have no effect: that version
+  records OCSP and expiry status in the GPU claims for policies to check
+  instead of failing verification, i.e. it always behaves as
+  `TAS_NVIDIA_GPU_OCSP_REQUIRED=false` and
+  `TAS_NVIDIA_GPU_ALLOW_EXPIRED_CERTS=true`.
 
 ## REST API versions
 

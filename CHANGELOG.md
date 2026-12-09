@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `TAS_NVIDIA_GPU_OCSP_REQUIRED` and `TAS_NVIDIA_GPU_ALLOW_EXPIRED_CERTS`
+  control the local GPU verification verdict with nvidia_pytools ≥ 1.1.0,
+  whose defaults fail verification on OCSP problems and expired certificate
+  chains. The settings are ignored by nvidia_pytools 1.0.0.
+
 - `RELEASING.md` (release checklist), `docs/COMPATIBILITY.md` (pytools pins and
   REST API versions per release) and `scripts/check_versions.sh`, which CI runs
   to keep the version, the pytools pins and the compatibility table in

@@ -23,6 +23,21 @@ except ImportError:
     )
 
 
+def gpu_verify_options(ocsp_required=True, allow_expired_certs=False):
+    """
+    Build the local-mode verdict options for :func:`gpu_vm_verify`.
+
+    Returns None when the installed nvidia_pytools predates
+    ``LocalVerifyOptions`` (1.0.0), which records OCSP and expiry status in the
+    claims instead of failing verification; see docs/COMPATIBILITY.md.
+    """
+    if not GPU_PYTOOLS_AVAILABLE or not hasattr(nvidia_pytools, "LocalVerifyOptions"):
+        return None
+    return nvidia_pytools.LocalVerifyOptions(
+        ocsp_required=ocsp_required, allow_expired_certs=allow_expired_certs
+    )
+
+
 def gpu_vm_verify(
     gpu_tee_type,
     gpu_evidence_b64,
@@ -31,6 +46,7 @@ def gpu_vm_verify(
     gpu_policy=None,
     mode="remote",
     collateral=None,
+    options=None,
 ):
     """
     Verify a single GPU's attestation evidence via nvidia_pytools.
@@ -48,6 +64,9 @@ def gpu_vm_verify(
             for local mode. RIMs present are used directly; any missing are fetched
             by the verifier and stored back into this object so the caller can
             persist them. Ignored in remote mode.
+        options (nvidia_pytools.LocalVerifyOptions or None): Local-mode verdict
+            options from :func:`gpu_verify_options`; None leaves the library's
+            defaults in place.
 
     Returns:
         is_verified (bool): True if verification is successful, False otherwise.
@@ -83,6 +102,8 @@ def gpu_vm_verify(
                 f"GPU {device_index}: invalid GPU policy: {e}",
             )
 
+    # Only pass `options` when set: nvidia_pytools 1.0.0 does not accept it.
+    option_kwargs = {"options": options} if options is not None else {}
     ok, claims, error = nvidia_pytools.verify_gpu_evidence(
         gpu_evidence_b64=gpu_evidence_b64,
         device_index=device_index,
@@ -90,6 +111,7 @@ def gpu_vm_verify(
         policy=policy,
         mode=mode,
         collateral=collateral,
+        **option_kwargs,
     )
 
     if ok and claims:
