@@ -64,7 +64,12 @@ concurrency:
 jobs:
   e2e:
     name: Run TAS attestation test in a Confidential VM
-    environment: tas-cvm-e2e
+    # deployment: false keeps the environment's required reviewers and branch
+    # policy, but stops each test run from being listed as a deployment on
+    # the repository's Deployments page.
+    environment:
+      name: tas-cvm-e2e
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 180
     env:
