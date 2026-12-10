@@ -39,7 +39,9 @@ enabling it in another project.
   before checkout and passes the SHA to the guest even if the branch moves
   later. This does not verify PR association or code review.
   The workflow runs from `TEE-Attestation/tas` on `main`, authenticates through
-  Workload Identity Federation (WIF), and uses the `tas-cvm-e2e` environment.
+  Workload Identity Federation (WIF), and uses the `tas-cvm-e2e` environment
+  with `deployment: false`. Required reviewers and the branch policy still
+  apply, but GitHub does not record runs as deployments.
   Timeouts: 180 minutes for the job, 165 for provisioning and the test, 65 for
   the remote test. A final step deletes the run's VM if it still exists.
 - **Runner (`run.sh`):** Validates the inputs, creates a Terraform workspace
