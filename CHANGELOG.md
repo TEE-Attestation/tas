@@ -47,6 +47,9 @@ All notable changes to this project are documented here. The format follows
   verification failure. Quote parsing, FMSPC extraction and collateral
   retrieval ran outside `tdx_vm_verify`'s exception handling, so any
   authenticated client could trigger an HTTP 500 with garbage evidence.
+- NVIDIA GPU evidence that makes the verifier library raise (for example an
+  envelope nested too deeply to parse) is a verification failure instead of
+  an HTTP 500.
 
 ## [1.0.0] - 2026-12-01
 

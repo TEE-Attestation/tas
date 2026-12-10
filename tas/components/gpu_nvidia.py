@@ -104,15 +104,22 @@ def gpu_vm_verify(
 
     # Only pass `options` when set: nvidia_pytools 1.0.0 does not accept it.
     option_kwargs = {"options": options} if options is not None else {}
-    ok, claims, error = nvidia_pytools.verify_gpu_evidence(
-        gpu_evidence_b64=gpu_evidence_b64,
-        device_index=device_index,
-        expected_nonce=expected_nonce,
-        policy=policy,
-        mode=mode,
-        collateral=collateral,
-        **option_kwargs,
-    )
+    try:
+        ok, claims, error = nvidia_pytools.verify_gpu_evidence(
+            gpu_evidence_b64=gpu_evidence_b64,
+            device_index=device_index,
+            expected_nonce=expected_nonce,
+            policy=policy,
+            mode=mode,
+            collateral=collateral,
+            **option_kwargs,
+        )
+    except Exception as e:
+        # The evidence is client-supplied: an exception is a denial. The detail
+        # stays in the log because the certify route returns this message.
+        logger.error(f"GPU {device_index}: verification raised: {e}")
+        log_function_exit("gpu_vm_verify", "error")
+        return False, None, f"GPU {device_index}: verification failed"
 
     if ok and claims:
         logger.info(
