@@ -163,6 +163,33 @@ class TestGpuVmVerify:
 
         assert gpu_verify_options() is None
 
+    @patch("tas.components.gpu_nvidia.nvidia_pytools")
+    @patch("tas.components.gpu_nvidia.GPU_PYTOOLS_AVAILABLE", True)
+    def test_verifier_exception_is_a_denial_without_detail(self, mock_nvidia):
+        """Regression test: an exception from nvidia_pytools was an HTTP 500."""
+        from tas.components.gpu_nvidia import gpu_vm_verify as direct_verify
+
+        mock_nvidia.verify_gpu_evidence.side_effect = RuntimeError("proxy.internal")
+
+        result = direct_verify("gpu-nvidia", self.EVIDENCE_B64, 2)
+
+        # The certify route returns this string to the client.
+        assert result == (False, None, "GPU 2: verification failed")
+
+    @pytest.mark.parametrize("envelope", [b"[" * 200_000, b"1" * 6000])
+    def test_unparsable_envelope_is_a_denial(self, envelope):
+        """json.loads raises RecursionError / a non-JSONDecodeError ValueError on
+        these; nvidia_pytools 1.0.0 lets both escape. Fails before any network use."""
+        pytest.importorskip("nvidia_pytools")
+        from tas.components.gpu_nvidia import gpu_vm_verify as direct_verify
+
+        ok, claims, err = direct_verify(
+            "gpu-nvidia", base64.b64encode(envelope).decode(), 0
+        )
+
+        assert (ok, claims) == (False, None)
+        assert err.startswith("GPU 0: ")
+
 
 class TestGpuVerifyOptionsResolution:
     """The configured verdict settings reach gpu_vm_verify in local mode only."""
