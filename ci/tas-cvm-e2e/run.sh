@@ -63,6 +63,9 @@ TAS_DEV_SEV_MIN_TEE_SVN="${TAS_DEV_SEV_MIN_TEE_SVN:-0}"
 TAS_DEV_SEV_TSME_ENABLED="${TAS_DEV_SEV_TSME_ENABLED:-false}"
 TAS_DEV_TDX_PLATFORM_TCB="${TAS_DEV_TDX_PLATFORM_TCB:-up-to-date}"
 TAS_DEV_TDX_MODULE_TCB="${TAS_DEV_TDX_MODULE_TCB:-up-to-date}"
+TAS_CVM_TYPE="${TAS_CVM_TYPE:-sev-snp}"
+TAS_MACHINE_TYPE="${TAS_MACHINE_TYPE:-}"
+TAS_MIN_CPU_PLATFORM="${TAS_MIN_CPU_PLATFORM:-}"
 TAS_VM_MAX_RUNTIME_MINUTES="${TAS_VM_MAX_RUNTIME_MINUTES:-90}"
 # Covers the longest VM lifetime (240 minutes), so keys stay valid for the whole run.
 SSH_KEY_EXPIRE_AFTER="4h"
@@ -100,6 +103,31 @@ done
 [[ "$TAS_VM_MAX_RUNTIME_MINUTES" =~ ^[0-9]+$ ]] &&
   (( TAS_VM_MAX_RUNTIME_MINUTES >= 30 && TAS_VM_MAX_RUNTIME_MINUTES <= 240 )) ||
   die "TAS_VM_MAX_RUNTIME_MINUTES must be an integer from 30 to 240."
+case "$TAS_CVM_TYPE" in
+  sev-snp|intel-tdx) ;;
+  *) die "TAS_CVM_TYPE must be sev-snp or intel-tdx." ;;
+esac
+if [[ -z "$TAS_MACHINE_TYPE" ]]; then
+  if [[ "$TAS_CVM_TYPE" == "sev-snp" ]]; then
+    TAS_MACHINE_TYPE="n2d-standard-2"
+  else
+    TAS_MACHINE_TYPE="c3-standard-4"
+  fi
+fi
+if [[ "$TAS_CVM_TYPE" == "sev-snp" ]]; then
+  [[ "$TAS_MACHINE_TYPE" =~ ^n2d- ]] ||
+    die "SEV-SNP CVMs require an n2d-* GCP machine type."
+  [[ -z "$TAS_MIN_CPU_PLATFORM" ]] && TAS_MIN_CPU_PLATFORM="AMD Milan"
+else
+  [[ "$TAS_MACHINE_TYPE" =~ ^(c3|c4)-standard-[0-9]+$ ]] ||
+    die "Intel TDX CVMs require a c3-standard-* or c4-standard-* GCP machine type."
+  case "$TAS_MACHINE_TYPE" in
+    c3-*) expected_cpu_platform="Intel Sapphire Rapids" ;;
+    c4-*) expected_cpu_platform="Intel Granite Rapids" ;;
+  esac
+  [[ -z "$TAS_MIN_CPU_PLATFORM" || "$TAS_MIN_CPU_PLATFORM" == "$expected_cpu_platform" ]] ||
+    die "TAS_MIN_CPU_PLATFORM for $TAS_MACHINE_TYPE must be empty or $expected_cpu_platform."
+fi
 TF_VAR_ARGS=()
 if [[ -f "$TF_VARS_FILE" ]]; then
   if [[ "$TF_VARS_FILE" != /* ]]; then
@@ -109,6 +137,12 @@ if [[ -f "$TF_VARS_FILE" ]]; then
 elif [[ -z "${TF_VAR_project_id:-}" ]]; then
   die "set TF_VAR_project_id or provide a Terraform variable file via TF_VARS_FILE."
 fi
+TF_OVERRIDE_ARGS=(
+  "-var=cvm_type=$TAS_CVM_TYPE"
+  "-var=machine_type=$TAS_MACHINE_TYPE"
+  "-var=min_cpu_platform=$TAS_MIN_CPU_PLATFORM"
+  "-var=vm_max_runtime_minutes=$TAS_VM_MAX_RUNTIME_MINUTES"
+)
 [[ -f "$SCRIPT_PATH" ]] || die "test script not found: $SCRIPT_PATH"
 [[ -d "$TF_ROOT" ]] || die "Terraform root not found: $TF_ROOT"
 
@@ -130,7 +164,7 @@ cleanup() {
   if [[ $WORKSPACE_CREATED -eq 1 ]]; then
     if [[ $APPLY_STARTED -eq 1 ]]; then
       echo "==> Destroying resources in Terraform workspace $WORKSPACE"
-      if tf destroy -auto-approve -input=false "${TF_VAR_ARGS[@]}" >"$DESTROY_LOG" 2>&1; then
+      if tf destroy -auto-approve -input=false "${TF_VAR_ARGS[@]}" "${TF_OVERRIDE_ARGS[@]}" >"$DESTROY_LOG" 2>&1; then
         DESTROYED=1
         echo "CVM resources destroyed."
       else
@@ -176,10 +210,9 @@ tf workspace new "$WORKSPACE"
 WORKSPACE_CREATED=1
 
 echo "==> Planning the CVM (Terraform workspace: $WORKSPACE)"
-export TF_VAR_vm_max_runtime_minutes="$TAS_VM_MAX_RUNTIME_MINUTES"
 PLAN_FILE="$(mktemp)"
-tf plan -input=false -out="$PLAN_FILE" "${TF_VAR_ARGS[@]}"
-# Record the target before apply, including overrides from Terraform variable files.
+tf plan -input=false -out="$PLAN_FILE" "${TF_VAR_ARGS[@]}" "${TF_OVERRIDE_ARGS[@]}"
+# Record the target from resolved plan outputs before applying.
 target="$(tf show -json "$PLAN_FILE" | jq -er '
   .planned_values.outputs
   | [.instance_name.value, .project_id.value, .zone.value]
@@ -235,10 +268,12 @@ timeout -k 10s 2m gcloud compute scp "$SCRIPT_PATH" "$INSTANCE_NAME:$REMOTE_SCRI
 
 echo "==> Running the TAS end-to-end test"
 printf -v REMOTE_TEST_ENV \
-  'TAS_REPO_URL=%q TAS_BRANCH=%q TAS_COMMIT=%q SEV_PYTOOLS_COMMIT=%q TDX_PYTOOLS_COMMIT=%q NVIDIA_PYTOOLS_COMMIT=%q TAS_AGENT_COMMIT=%q TAS_POLICY_CLI_COMMIT=%q TAS_AGENT_RSA_BITS=%q TAS_SEV_PROCESSOR_FAMILY=%q TAS_DEV_SEV_MIN_BOOT_LOADER_SVN=%q TAS_DEV_SEV_MIN_TEE_SVN=%q TAS_DEV_SEV_TSME_ENABLED=%q TAS_DEV_TDX_PLATFORM_TCB=%q TAS_DEV_TDX_MODULE_TCB=%q' \
+  'TAS_REPO_URL=%q TAS_BRANCH=%q TAS_COMMIT=%q SEV_PYTOOLS_COMMIT=%q TDX_PYTOOLS_COMMIT=%q NVIDIA_PYTOOLS_COMMIT=%q TAS_AGENT_COMMIT=%q TAS_POLICY_CLI_COMMIT=%q TAS_AGENT_RSA_BITS=%q TAS_CVM_TYPE=%q TAS_SEV_PROCESSOR_FAMILY=%q TAS_DEV_SEV_MIN_BOOT_LOADER_SVN=%q TAS_DEV_SEV_MIN_TEE_SVN=%q TAS_DEV_SEV_TSME_ENABLED=%q TAS_DEV_TDX_PLATFORM_TCB=%q TAS_DEV_TDX_MODULE_TCB=%q' \
   "$TAS_REPO_URL" "$TAS_BRANCH" "$TAS_COMMIT" \
   "$SEV_PYTOOLS_COMMIT" "$TDX_PYTOOLS_COMMIT" "$NVIDIA_PYTOOLS_COMMIT" \
-  "$TAS_AGENT_COMMIT" "$TAS_POLICY_CLI_COMMIT" "$TAS_AGENT_RSA_BITS" "$TAS_SEV_PROCESSOR_FAMILY" \
+  "$TAS_AGENT_COMMIT" "$TAS_POLICY_CLI_COMMIT" "$TAS_AGENT_RSA_BITS" \
+  "$([[ "$TAS_CVM_TYPE" == "sev-snp" ]] && echo SEV || echo TDX)" \
+  "$TAS_SEV_PROCESSOR_FAMILY" \
   "$TAS_DEV_SEV_MIN_BOOT_LOADER_SVN" "$TAS_DEV_SEV_MIN_TEE_SVN" \
   "$TAS_DEV_SEV_TSME_ENABLED" "$TAS_DEV_TDX_PLATFORM_TCB" "$TAS_DEV_TDX_MODULE_TCB"
 echo "TAS server source: $TAS_REPO_URL ($TAS_BRANCH, commit $TAS_COMMIT)"
