@@ -4,12 +4,12 @@
 
 ### Overview
 
-The CVM end-to-end (E2E) test checks hardware-backed attestation on a real AMD
-SEV-SNP Confidential VM. Each run provisions a fresh CVM with Terraform, runs a
-guest script over IAP SSH that installs and builds the latest TAS tools and
-helper repositories, starts TAS with a mock secret backend, has `tas_agent`
-request a secret, checks that the released secret matches the stored one, and
-destroys the VM.
+The CVM end-to-end (E2E) test checks hardware-backed attestation on real AMD
+SEV-SNP or Intel TDX Confidential VMs. Each run provisions a fresh CVM with
+Terraform, runs a guest script over IAP SSH that installs and builds the
+latest TAS tools and helper repositories, starts TAS with a mock secret
+backend, has `tas_agent` request a secret, checks that the released secret
+matches the stored one, and destroys the VM.
 
 Unit tests cannot cover this path because they do not collect real TEE evidence.
 Provisioning creates billable GCP resources. The example workflow's triggers and
@@ -35,9 +35,27 @@ enabling it in another project.
   public fork. Optional inputs are `sev_pytools_commit`, `tdx_pytools_commit`,
   `nvidia_pytools_commit`, `tas_agent_commit`, `tas_policy_cli_commit`,
   `tas_agent_rsa_bits`, `sev_processor_family`, `sev_min_boot_loader_svn`,
-  and `sev_min_tee_svn`. Set `tas_agent_rsa_bits` to `2048`, `3072`, or
-  `4096` only with a `tas_agent` commit that supports `--rsa-bits`; leave it
-  empty to use that commit's default. The test requires the RSA-4096
+  and `sev_min_tee_svn`. CVM inputs are `cvm_type` (default `sev-snp`;
+  `sev-snp`, `intel-tdx`, or `both`), `tdx_machine_type` (default
+  `c3-standard-4`; a `c3-standard-*` or `c4-standard-*` type),
+  `tdx_min_cpu_platform` (default empty; for c3, empty or `Intel Sapphire
+  Rapids`; for c4, empty or `Intel Granite Rapids`),
+  `tdx_platform_tcb` and `tdx_module_tcb` (each defaults to `up-to-date` and
+  accepts `up-to-date`, `out-of-date`, or `revoked`). Choosing `both` runs
+  separate SEV-SNP and Intel TDX jobs against the same commit; it provisions
+  one VM per job. It does not run both TDX machine families: the TDX job uses
+  exactly the selected `tdx_machine_type` (default `c3-standard-4`). The
+  `tdx_machine_type` input accepts C3 or C4 standard machine types, so a
+  dispatcher can select which TDX family to test. If
+  `tdx_min_cpu_platform` is set, it must match that family: Sapphire Rapids
+  for C3 or Granite Rapids for C4. The SEV-SNP job uses `n2d-standard-2`.
+  The TDX TCB inputs set the policy levels checked by the guest test. Each matrix leg uses the
+  `tas-cvm-e2e` GitHub Environment, so `both` requires one approval per leg.
+  TDX machine type and CPU platform inputs are validated before these approvals,
+  and ignored for SEV-SNP-only runs.
+  Set `tas_agent_rsa_bits` to `2048`,
+  `3072`, or `4096` only with a `tas_agent` commit that supports `--rsa-bits`;
+  leave it empty to use that commit's default. The test requires the RSA-4096
   experimental-mode warning in the agent log when you select `4096`.
   `expected_sha` must match the selected branch head. The workflow checks this
   before checkout and passes the SHA to the guest even if the branch moves
@@ -52,23 +70,29 @@ enabling it in another project.
   named `tas-e2e-<run id>`, plans and applies, waits for IAP SSH, copies in and
   runs the guest script, then destroys the resources on exit. If destroy fails,
   the workspace is kept and the VM details are printed.
-- **Terraform (`terraform/cvm/`):** Creates one `n2d-standard-2` SEV-SNP VM with
-  a 20 GB auto-delete boot disk from the public Ubuntu 26.04 LTS image family. The VM
-  has a maximum runtime (default 90 minutes) so Compute Engine deletes it if
-  the runner never cleans up. The VM has no public IP. It requires Cloud NAT or
-  another outbound route for downloading source and packages; IAP SSH only
-  provides the inbound administrative tunnel. It runs as the guest service
-  account with no OAuth scopes, so untrusted test code cannot use the default
-  Compute service account.
+- **Terraform (`terraform/cvm/`):** Creates one VM for the selected profile:
+  `n2d-standard-2` for SEV-SNP, or the selected `c3-*` or `c4-*` type for TDX.
+  C4 uses a Hyperdisk Balanced boot disk; SEV-SNP/N2D and C3 use a balanced
+  Persistent Disk. The runner validates that the CVM type and machine family
+  are compatible. The workflow and runner also validate TDX machine types and
+  any pinned TDX minimum CPU platform before applying Terraform.
+  The VM has a 20 GB auto-delete boot disk from the public Ubuntu 26.04 LTS
+  image family. It has a maximum runtime (default 90 minutes) so Compute Engine
+  deletes it if the runner never cleans up. The VM has no public IP. It
+  requires Cloud NAT or another outbound route for downloading source and
+  packages; IAP SSH only provides the inbound administrative tunnel. It runs
+  as the guest service account with no OAuth scopes, so untrusted test code
+  cannot use the default Compute service account.
 - **Guest test (`guest/setup_and_test_tas.sh`):** Runs on the VM. It installs
-  prerequisites and stable Rust and detects SEV or TDX. It fetches TAS at
-  `TAS_COMMIT` and helper repos at their default commits. It builds
-  `tas_agent` and `tas-policy` from selected commits or defaults. When you set
-  `TAS_AGENT_RSA_BITS`, the test stops before TAS setup unless the help text of
-  the built agent lists `--rsa-bits`. It starts TAS with a mock backend,
-  creates a policy, and runs `tas_agent` under sudo. It adds `--rsa-bits` when
-  you set `TAS_AGENT_RSA_BITS`. For `4096`, the test checks the agent log for
-  experimental RSA-4096 mode.
+  build prerequisites and stable Rust, detects SEV or TDX, mounts configfs and
+  creates the TAS report slot with the guest-user write access required by the
+  server, then verifies that slot's provider matches the selected platform.
+  It fetches TAS at `TAS_COMMIT` and helper repos at their default-branch
+  commits, then builds `tas_agent` and `tas-policy`. When you set
+  `TAS_AGENT_RSA_BITS`, the test stops before TAS setup unless the built
+  agent's help lists `--rsa-bits`; it passes the option to the agent and, for
+  `4096`, checks the log for experimental RSA-4096 mode. It starts TAS with a
+  mock secret backend, creates a policy, and runs `tas_agent` under sudo.
   The test prints
   `E2E ATTESTATION TEST PASSED` only if the released secret matches the stored one.
   Key and policy IDs include the run ID, since the create-only commands reject
@@ -91,8 +115,9 @@ These must exist before the first run. Terraform reads them but does not create 
   outbound route for GitHub and package sources. See the Google Cloud
   [Public NAT setup guide](https://cloud.google.com/nat/docs/gce-example).
 - Ubuntu 26.04 LTS image family `ubuntu-2604-lts-amd64` from the
-  `ubuntu-os-cloud` project. This image family supports AMD SEV-SNP. No custom
-  image or additional IAM permissions for image publishing are required.
+  `ubuntu-os-cloud` project. This image family supports AMD SEV-SNP and Intel
+  TDX. No custom image or additional IAM permissions for image publishing are
+  required.
 - A guest service account, `tas-e2e-test-guest`, with no IAM roles.
 - A deployer service account that creates and deletes the VM, uses IAP SSH, and
   reads the image and network. Use the narrowest roles that work; Terraform
@@ -121,7 +146,21 @@ example values to replace.
 | `TAS_COMMIT` | Empty | Optional lowercase 40-character commit SHA; if empty, the guest resolves the selected branch head |
 | `TAS_AGENT_RSA_BITS` | Empty | Optional `tas_agent --rsa-bits` value: `2048`, `3072`, or `4096`; requires an agent commit that supports the flag |
 | `TAS_VM_MAX_RUNTIME_MINUTES` | `90` | Runtime limit in minutes, 30–240 |
+| `TAS_CVM_TYPE` | `sev-snp` | CVM profile: `sev-snp` or `intel-tdx` |
+| `TAS_MACHINE_TYPE` | `n2d-standard-2` for SEV-SNP; `c3-standard-4` for TDX | GCP machine type: `n2d-*` for SEV-SNP or `c3-standard-*` / `c4-standard-*` for TDX |
+| `TAS_MIN_CPU_PLATFORM` | AMD Milan for SEV-SNP; empty for TDX | Optional GCP minimum CPU platform. If set for TDX, it must match the machine family: `Intel Sapphire Rapids` for c3 or `Intel Granite Rapids` for c4. The workflow and runner enforce this compatibility. |
+| `TAS_DEV_TDX_PLATFORM_TCB` | `up-to-date` | TDX platform TCB policy: `up-to-date`, `out-of-date`, or `revoked` |
+| `TAS_DEV_TDX_MODULE_TCB` | `up-to-date` | TDX module TCB policy: `up-to-date`, `out-of-date`, or `revoked` |
 | `TF_VARS_FILE` | `ci/tas-cvm-e2e/terraform/cvm/terraform.tfvars` | Optional Terraform variable file |
+
+The runner always passes `cvm_type`, `machine_type`, `min_cpu_platform`, and
+`vm_max_runtime_minutes` as Terraform `-var` arguments, using the corresponding
+`TAS_CVM_TYPE`, `TAS_MACHINE_TYPE`, `TAS_MIN_CPU_PLATFORM`, and
+`TAS_VM_MAX_RUNTIME_MINUTES` values after applying runner defaults. These
+arguments take precedence over values for the same variables in `TF_VARS_FILE`;
+use the `TAS_*` environment variables to change them. The variable file can
+provide other Terraform settings such as the project, region, zone, network,
+and subnet.
 
 Keep variable files out of version control and do not store credentials in them.
 

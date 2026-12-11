@@ -2,6 +2,7 @@ locals {
   e2e_labels = { purpose = "tas-cvm-e2e" }
   # Zero-role guest SA created once, outside this workspace, so per-run destroys never delete it.
   guest_service_account_id = "tas-e2e-test-guest@${var.project_id}.iam.gserviceaccount.com"
+  boot_disk_type           = startswith(var.machine_type, "c4-") ? "hyperdisk-balanced" : "pd-balanced"
 }
 
 data "google_service_account" "guest" {
@@ -18,10 +19,11 @@ data "google_compute_subnetwork" "tas_e2e" {
 }
 
 resource "google_compute_instance" "tas_cvm" {
-  name         = "tas-e2e-test-${lower(terraform.workspace)}"
-  machine_type = "n2d-standard-2"
-  zone         = var.zone
-  labels       = local.e2e_labels
+  name             = "tas-e2e-test-${lower(terraform.workspace)}"
+  machine_type     = var.machine_type
+  zone             = var.zone
+  labels           = local.e2e_labels
+  min_cpu_platform = var.min_cpu_platform == "" ? null : var.min_cpu_platform
 
   boot_disk {
     auto_delete = true
@@ -29,7 +31,7 @@ resource "google_compute_instance" "tas_cvm" {
     initialize_params {
       image  = "projects/ubuntu-os-cloud/global/images/family/ubuntu-2604-lts-amd64"
       size   = 20
-      type   = "pd-balanced"
+      type   = local.boot_disk_type
       labels = local.e2e_labels
     }
   }
@@ -41,7 +43,7 @@ resource "google_compute_instance" "tas_cvm" {
 
   confidential_instance_config {
     enable_confidential_compute = true
-    confidential_instance_type  = "SEV_SNP"
+    confidential_instance_type  = var.cvm_type == "sev-snp" ? "SEV_SNP" : "TDX"
   }
 
   scheduling {

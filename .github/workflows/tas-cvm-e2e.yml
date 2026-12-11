@@ -6,6 +6,43 @@ name: TAS CVM E2E test
 on:
   workflow_dispatch:
     inputs:
+      cvm_type:
+        description: "CVM platform to test"
+        required: true
+        default: sev-snp
+        type: choice
+        options:
+          - sev-snp
+          - intel-tdx
+          - both
+      tdx_machine_type:
+        description: "Intel TDX machine type (c3-standard-* or c4-standard-*; e.g. c3-standard-4)"
+        required: false
+        default: "c3-standard-4"
+        type: string
+      tdx_min_cpu_platform:
+        description: "Optional minimum GCP CPU platform for TDX"
+        required: false
+        default: ""
+        type: string
+      tdx_platform_tcb:
+        description: "TDX platform TCB policy"
+        required: false
+        default: "up-to-date"
+        type: choice
+        options:
+          - up-to-date
+          - out-of-date
+          - revoked
+      tdx_module_tcb:
+        description: "TDX module TCB policy"
+        required: false
+        default: "up-to-date"
+        type: choice
+        options:
+          - up-to-date
+          - out-of-date
+          - revoked
       tas_repo_url:
         description: "HTTPS GitHub repository URL containing the TAS branch (supports fork PRs)"
         required: true
@@ -66,8 +103,48 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  select-platforms:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - id: matrix
+        env:
+          CVM_TYPE: ${{ inputs.cvm_type }}
+          TDX_MACHINE_TYPE: ${{ inputs.tdx_machine_type }}
+          TDX_MIN_CPU_PLATFORM: ${{ inputs.tdx_min_cpu_platform }}
+        run: |
+          set -euo pipefail
+          if [[ "$CVM_TYPE" == "both" || "$CVM_TYPE" == "intel-tdx" ]]; then
+            [[ "$TDX_MACHINE_TYPE" =~ ^(c3|c4)-standard-[0-9]+$ ]] || {
+              echo "tdx_machine_type must be a c3-standard-* or c4-standard-* GCP machine type." >&2
+              exit 1
+            }
+            case "$TDX_MACHINE_TYPE" in
+              c3-*) expected_cpu_platform="Intel Sapphire Rapids" ;;
+              c4-*) expected_cpu_platform="Intel Granite Rapids" ;;
+            esac
+            [[ -z "$TDX_MIN_CPU_PLATFORM" || "$TDX_MIN_CPU_PLATFORM" == "$expected_cpu_platform" ]] || {
+              echo "tdx_min_cpu_platform for $TDX_MACHINE_TYPE must be empty or $expected_cpu_platform." >&2
+              exit 1
+            }
+          fi
+          platforms='[]'
+          if [[ "$CVM_TYPE" == "both" || "$CVM_TYPE" == "sev-snp" ]]; then
+            platforms="$(jq -cn --argjson existing "$platforms" \
+              '$existing + [{"name":"AMD Milan SEV-SNP","cvm_type":"sev-snp","machine_type":"n2d-standard-2","min_cpu_platform":"AMD Milan"}]')"
+          fi
+          if [[ "$CVM_TYPE" == "both" || "$CVM_TYPE" == "intel-tdx" ]]; then
+            platforms="$(jq -cn --argjson existing "$platforms" \
+              --arg machine_type "$TDX_MACHINE_TYPE" \
+              --arg min_cpu_platform "$TDX_MIN_CPU_PLATFORM" \
+              '$existing + [{"name":"Intel TDX","cvm_type":"intel-tdx","machine_type":$machine_type,"min_cpu_platform":$min_cpu_platform}]')"
+          fi
+          echo "matrix={\"include\":$platforms}" >> "$GITHUB_OUTPUT"
+
   e2e:
-    name: Run TAS attestation test in a Confidential VM
+    name: ${{ matrix.name }}
+    needs: select-platforms
     # deployment: false keeps the environment's required reviewers and branch
     # policy, but stops each test run from being listed as a deployment on
     # the repository's Deployments page.
@@ -76,6 +153,9 @@ jobs:
       deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.select-platforms.outputs.matrix) }}
     env:
       TAS_E2E_INSTANCE: ""
       TAS_E2E_PROJECT: ""
@@ -162,6 +242,9 @@ jobs:
           TF_VAR_project_id: hpe-labs-cc
           TF_VAR_region: europe-west4
           TF_VAR_zone: europe-west4-a
+          TAS_CVM_TYPE: ${{ matrix.cvm_type }}
+          TAS_MACHINE_TYPE: ${{ matrix.machine_type }}
+          TAS_MIN_CPU_PLATFORM: ${{ matrix.min_cpu_platform }}
           TAS_REPO_URL: ${{ inputs.tas_repo_url }}
           TAS_BRANCH: ${{ inputs.tas_branch }}
           TAS_COMMIT: ${{ steps.target.outputs.sha }}
@@ -174,6 +257,8 @@ jobs:
           TAS_SEV_PROCESSOR_FAMILY: ${{ inputs.sev_processor_family }}
           TAS_DEV_SEV_MIN_BOOT_LOADER_SVN: ${{ inputs.sev_min_boot_loader_svn }}
           TAS_DEV_SEV_MIN_TEE_SVN: ${{ inputs.sev_min_tee_svn }}
+          TAS_DEV_TDX_PLATFORM_TCB: ${{ inputs.tdx_platform_tcb }}
+          TAS_DEV_TDX_MODULE_TCB: ${{ inputs.tdx_module_tcb }}
           TAS_VM_MAX_RUNTIME_MINUTES: "90"
         run: bash ci/tas-cvm-e2e/run.sh
 

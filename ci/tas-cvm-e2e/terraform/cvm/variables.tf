@@ -27,6 +27,34 @@ variable "subnetwork_name" {
   default     = "tas-e2e-test"
 }
 
+variable "cvm_type" {
+  description = "Confidential VM technology"
+  type        = string
+  default     = "sev-snp"
+
+  validation {
+    condition     = contains(["sev-snp", "intel-tdx"], var.cvm_type)
+    error_message = "cvm_type must be sev-snp or intel-tdx."
+  }
+}
+
+variable "machine_type" {
+  description = "GCP machine type for the selected CVM profile"
+  type        = string
+  default     = "n2d-standard-2"
+
+  validation {
+    condition     = startswith(var.machine_type, "n2d-") || can(regex("^(c3|c4)-standard-[0-9]+$", var.machine_type))
+    error_message = "machine_type must be n2d-* or c3-standard-*/c4-standard-*."
+  }
+}
+
+variable "min_cpu_platform" {
+  description = "Optional minimum CPU platform; empty for platform-neutral TDX runs"
+  type        = string
+  default     = ""
+}
+
 variable "vm_max_runtime_minutes" {
   description = "Minutes before Compute Engine deletes the running test VM"
   type        = number
