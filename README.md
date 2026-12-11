@@ -388,6 +388,9 @@ export TAS_KBM_CONFIG_FILE="./config/kmipjson/kmip.conf"
 
 ### 4. Running TAS
 
+For post-quantum HTTPS with Nginx or Gunicorn, see
+[Post-Quantum TLS](docs/POST_QUANTUM_TLS.md).
+
 #### Option A: Run the TAS REST Server via HTTP
 Use the flask run command, e.g.:
 
