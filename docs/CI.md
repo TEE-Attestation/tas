@@ -34,7 +34,11 @@ enabling it in another project.
   `tas_repo_url`, `tas_branch`, and `expected_sha`; the repository can be a
   public fork. Optional inputs are `sev_pytools_commit`, `tdx_pytools_commit`,
   `nvidia_pytools_commit`, `tas_agent_commit`, `tas_policy_cli_commit`,
-  `sev_processor_family`, `sev_min_boot_loader_svn`, and `sev_min_tee_svn`.
+  `tas_agent_rsa_bits`, `sev_processor_family`, `sev_min_boot_loader_svn`,
+  and `sev_min_tee_svn`. Set `tas_agent_rsa_bits` to `2048`, `3072`, or
+  `4096` only with a `tas_agent` commit that supports `--rsa-bits`; leave it
+  empty to use that commit's default. The test requires the RSA-4096
+  experimental-mode warning in the agent log when you select `4096`.
   `expected_sha` must match the selected branch head. The workflow checks this
   before checkout and passes the SHA to the guest even if the branch moves
   later. This does not verify PR association or code review.
@@ -57,11 +61,15 @@ enabling it in another project.
   account with no OAuth scopes, so untrusted test code cannot use the default
   Compute service account.
 - **Guest test (`guest/setup_and_test_tas.sh`):** Runs on the VM. It installs
-  build prerequisites and stable Rust, detects SEV or TDX, fetches TAS at
-  `TAS_COMMIT` and the helper repos at their default-branch commits, then
-  builds `tas_agent` and `tas-policy` from their default branches. It starts
-  the TAS server with a mock secret backend, creates a policy, and runs
-  `tas_agent` under sudo. It prints
+  prerequisites and stable Rust and detects SEV or TDX. It fetches TAS at
+  `TAS_COMMIT` and helper repos at their default commits. It builds
+  `tas_agent` and `tas-policy` from selected commits or defaults. When you set
+  `TAS_AGENT_RSA_BITS`, the test stops before TAS setup unless the help text of
+  the built agent lists `--rsa-bits`. It starts TAS with a mock backend,
+  creates a policy, and runs `tas_agent` under sudo. It adds `--rsa-bits` when
+  you set `TAS_AGENT_RSA_BITS`. For `4096`, the test checks the agent log for
+  experimental RSA-4096 mode.
+  The test prints
   `E2E ATTESTATION TEST PASSED` only if the released secret matches the stored one.
   Key and policy IDs include the run ID, since the create-only commands reject
   reuse.
@@ -111,6 +119,7 @@ example values to replace.
 | `TAS_REPO_URL` | Required | HTTPS GitHub URL of the TAS repository |
 | `TAS_BRANCH` | Required | Branch associated with the tested revision |
 | `TAS_COMMIT` | Empty | Optional lowercase 40-character commit SHA; if empty, the guest resolves the selected branch head |
+| `TAS_AGENT_RSA_BITS` | Empty | Optional `tas_agent --rsa-bits` value: `2048`, `3072`, or `4096`; requires an agent commit that supports the flag |
 | `TAS_VM_MAX_RUNTIME_MINUTES` | `90` | Runtime limit in minutes, 30–240 |
 | `TF_VARS_FILE` | `ci/tas-cvm-e2e/terraform/cvm/terraform.tfvars` | Optional Terraform variable file |
 
