@@ -408,3 +408,6 @@ export TAS_API_KEY='...'
 export TAS_MANAGEMENT_API_KEY='...'
 gunicorn -w 4 -b 0.0.0.0:5000 app:app
 ```
+
+For post-quantum TLS at Nginx or Gunicorn, see
+[Post-Quantum TLS](POST_QUANTUM_TLS.md).

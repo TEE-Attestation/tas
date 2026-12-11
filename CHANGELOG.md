@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- [Post-Quantum TLS](docs/POST_QUANTUM_TLS.md): Nginx and Gunicorn configuration,
+  hybrid key exchange, and connection checks.
+
 - `TAS_NVIDIA_GPU_OCSP_REQUIRED` and `TAS_NVIDIA_GPU_ALLOW_EXPIRED_CERTS`
   control the local GPU verification verdict with nvidia_pytools ≥ 1.1.0,
   whose defaults fail verification on OCSP problems and expired certificate
