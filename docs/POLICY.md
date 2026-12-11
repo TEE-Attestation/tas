@@ -438,6 +438,16 @@ curl -X POST http://localhost:5001/management/policy/v0/store \
 
 # Expected response:
 # {"message": "Policy 'policy:my-sev-policy-001' stored successfully"}
+
+# Replace the policy with a new (re-signed) version. The policy must already
+# exist (404 otherwise) and metadata.policy_id must match the ID in the URL.
+curl -X PUT http://localhost:5001/management/policy/v0/update/my-sev-policy-001 \
+  -H "Content-Type: application/json" \
+  -H "X-MANAGEMENT-API-KEY: $TAS_MANAGEMENT_API_KEY" \
+  -d @my-sev-policy-001-v2.json
+
+# Expected response:
+# {"message": "Policy 'policy:my-sev-policy-001' updated successfully"}
 ```
 
 ## Validation Rule Types

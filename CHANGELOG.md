@@ -15,7 +15,14 @@ All notable changes to this project are documented here. The format follows
   control the local GPU verification verdict with nvidia_pytools ≥ 1.1.0,
   whose defaults fail verification on OCSP problems and expired certificate
   chains. The settings are ignored by nvidia_pytools 1.0.0.
-
+- `PUT /management/policy/v0/update/<policy_id>` atomically replaces an existing
+  secret-release policy, so a policy can be updated without a delete followed by
+  a re-create. It returns 404 if the policy does not exist and 400 if
+  `metadata.policy_id` differs from the ID in the URL. Supported on both the Redis
+  and PostgreSQL policy backends. `PolicyStore` gains an `update()` method whose
+  default raises `PolicyUpdateNotSupported`, which the endpoint reports as 501;
+  other stores (including the etcd-protected store) are unchanged until they
+  implement it.
 - `RELEASING.md` (release checklist), `docs/COMPATIBILITY.md` (pytools pins and
   REST API versions per release) and `scripts/check_versions.sh`, which CI runs
   to keep the version, the pytools pins and the compatibility table in

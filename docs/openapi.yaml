@@ -486,6 +486,67 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+  /management/policy/v0/update/{policy_id}:
+    put:
+      tags:
+      - Policy Management
+      summary: Update a security policy
+      description: Replaces an existing security policy with the supplied document.
+        The policy must already exist (no policy is created) and `metadata.policy_id`
+        in the body must match the `policy_id` in the URL. The same metadata and
+        signature validation as `store` applies.
+      security:
+      - ManagementApiKeyAuth: []
+      parameters:
+      - name: policy_id
+        in: path
+        required: true
+        schema:
+          type: string
+        description: Identifier of the policy to update
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PolicyData'
+      responses:
+        '200':
+          description: Policy updated successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                  warning:
+                    type: string
+        '400':
+          description: Bad request - Invalid policy data, or metadata.policy_id does
+            not match the policy_id in the URL
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '401':
+          description: Unauthorized - Invalid management API key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '404':
+          description: Policy not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '501':
+          description: The configured policy store does not support policy updates
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
   /management/policy/v0/get/{policy_id}:
     get:
       tags:

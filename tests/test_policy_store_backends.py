@@ -81,10 +81,19 @@ class RecordingFakeRedis:
         self.calls: list[tuple[str, str]] = []
         self.reachable = True
 
-    def set(self, key: str, value: str, nx: bool = False, ex: int | None = None):
+    def set(
+        self,
+        key: str,
+        value: str,
+        nx: bool = False,
+        ex: int | None = None,
+        xx: bool = False,
+    ):
         with self._lock:
             self.calls.append(("SET", key))
             if nx and key in self._store:
+                return None
+            if xx and key not in self._store:
                 return None
             self._store[key] = value
             return True
@@ -685,6 +694,56 @@ class TestSharedPolicyStoreContract:
         assert store.get(CERTIFY_POLICY_NAMESPACE, "shared-id") == cert_doc
         assert store.get(DOMAIN_POLICY_NAMESPACE, "shared-id") == dom_doc
 
+    def test_update_replaces_only_existing_policy_in_scope(self, backend_env):
+        _, store, _ = backend_env
+
+        original = json.dumps(_sample_secret_policy("shared-id", key_id="key-1"))
+        replacement = json.dumps(_sample_secret_policy("shared-id", key_id="key-2"))
+        cert_doc = json.dumps(_sample_certify_policy("shared-id"))
+
+        # Update never creates
+        assert store.update(POLICY_NAMESPACE, "shared-id", replacement) is False
+        assert store.get(POLICY_NAMESPACE, "shared-id") is None
+
+        store.create(POLICY_NAMESPACE, "shared-id", original)
+        store.create(CERTIFY_POLICY_NAMESPACE, "shared-id", cert_doc)
+
+        assert store.update(POLICY_NAMESPACE, "shared-id", replacement) is True
+        assert store.get(POLICY_NAMESPACE, "shared-id") == replacement
+        assert list(store.list(POLICY_NAMESPACE)) == [replacement]
+        assert store.get(CERTIFY_POLICY_NAMESPACE, "shared-id") == cert_doc
+
+    def test_http_update_route_round_trip(self, backend_env, mgmt_headers):
+        backend_name, store, fake_redis = backend_env
+        app = _make_full_test_app(store, fake_redis)
+        client = app.test_client()
+
+        url = "/management/policy/v0/update/upd-1"
+        assert (
+            client.put(
+                url, headers=mgmt_headers, json=_sample_secret_policy("upd-1")
+            ).status_code
+            == 404
+        )
+
+        assert (
+            client.post(
+                "/management/policy/v0/store",
+                headers=mgmt_headers,
+                json=_sample_secret_policy("upd-1", key_id="key-1"),
+            ).status_code
+            == 201
+        )
+        resp = client.put(
+            url,
+            headers=mgmt_headers,
+            json=_sample_secret_policy("upd-1", key_id="key-2"),
+        )
+        assert resp.status_code == 200, backend_name
+
+        got = client.get("/management/policy/v0/get/upd-1", headers=mgmt_headers)
+        assert got.get_json()["policy"]["metadata"]["key_id"] == "key-2"
+
     def test_http_routes_all_three_namespaces(self, backend_env, mgmt_headers):
         backend_name, store, fake_redis = backend_env
         app = _make_full_test_app(store, fake_redis)
@@ -1071,6 +1130,11 @@ class FailingPolicyStore(RedisPolicyStore):
             raise PolicyStoreUnavailable()
         return super().list(namespace)
 
+    def update(self, namespace: str, policy_id: str, document: str) -> bool:
+        if self.always_fail or policy_id == self.fail_on_id:
+            raise PolicyStoreUnavailable()
+        return super().update(namespace, policy_id, document)
+
     def delete(self, namespace: str, policy_id: str) -> bool:
         if self.always_fail or policy_id == self.fail_on_id:
             raise PolicyStoreUnavailable()
@@ -1140,6 +1204,15 @@ class TestPolicyStoreOutageFailClosed:
         r_del = client.delete("/management/policy/v0/delete/p1", headers=mgmt_headers)
         assert r_del.status_code == 500
         assert r_del.get_json() == {"error": "Failed to delete policy"}
+
+        r_put = client.put(
+            "/management/policy/v0/update/p1",
+            headers=mgmt_headers,
+            json=_sample_secret_policy("p1"),
+        )
+        assert r_put.status_code == 500
+        assert r_put.get_json() == {"error": "Failed to update policy"}
+        assert "Redis" not in r_put.get_data(as_text=True)
 
     def test_get_secret_outage_surfaces_as_500_and_never_releases_secret(
         self, client_headers
