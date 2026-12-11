@@ -6,6 +6,41 @@ name: TAS CVM E2E test
 on:
   workflow_dispatch:
     inputs:
+      cvm_type:
+        description: "CVM platform to test"
+        required: true
+        default: sev-snp
+        type: choice
+        options:
+          - sev-snp
+          - intel-tdx
+          - both
+      tdx_machine_type:
+        description: "Intel TDX machine type (c3-standard-* or c4-standard-*; e.g. c3-standard-4)"
+        required: false
+        default: "c3-standard-4"
+        type: string
+      tdx_min_cpu_platform:
+        description: "Optional minimum GCP CPU platform for TDX"
+        required: false
+        default: ""
+        type: string
+      tdx_platform_tcb:
+        description: "TDX platform TCB policy"
+        required: false
+        default: "up-to-date"
+        type: choice
+        options:
+          - up-to-date
+          - standard
+      tdx_module_tcb:
+        description: "TDX module TCB policy"
+        required: false
+        default: "up-to-date"
+        type: choice
+        options:
+          - up-to-date
+          - standard
       tas_repo_url:
         description: "HTTPS GitHub repository URL containing the TAS branch (supports fork PRs)"
         required: true
@@ -63,7 +98,7 @@ concurrency:
 
 jobs:
   e2e:
-    name: Run TAS attestation test in a Confidential VM
+    name: ${{ matrix.name }}
     # deployment: false keeps the environment's required reviewers and branch
     # policy, but stops each test run from being listed as a deployment on
     # the repository's Deployments page.
@@ -72,12 +107,25 @@ jobs:
       deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: AMD Milan SEV-SNP
+            cvm_type: sev-snp
+            machine_type: n2d-standard-2
+            min_cpu_platform: AMD Milan
+          - name: Intel TDX
+            cvm_type: intel-tdx
+            machine_type: ${{ inputs.tdx_machine_type }}
+            min_cpu_platform: ${{ inputs.tdx_min_cpu_platform }}
     env:
       TAS_E2E_INSTANCE: ""
       TAS_E2E_PROJECT: ""
       TAS_E2E_ZONE: ""
     steps:
       - name: Verify trusted workflow branch
+        if: inputs.cvm_type == 'both' || inputs.cvm_type == matrix.cvm_type
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REPOSITORY" != "TEE-Attestation/tas" || "$GITHUB_REF" != "refs/heads/main" ]]; then
@@ -86,6 +134,7 @@ jobs:
           fi
 
       - name: Validate requested repository, branch, and commit
+        if: inputs.cvm_type == 'both' || inputs.cvm_type == matrix.cvm_type
         id: target
         env:
           TAS_REPO_URL: ${{ inputs.tas_repo_url }}
@@ -127,9 +176,11 @@ jobs:
           echo "Testing $TAS_REPO_URL branch $TAS_BRANCH at commit $EXPECTED_SHA"
 
       - name: Check out repository
+        if: inputs.cvm_type == 'both' || inputs.cvm_type == matrix.cvm_type
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Authenticate with Workload Identity Federation
+        if: inputs.cvm_type == 'both' || inputs.cvm_type == matrix.cvm_type
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093
         with:
           workload_identity_provider: projects/811403034336/locations/global/workloadIdentityPools/github-actions/providers/github
@@ -137,22 +188,28 @@ jobs:
           create_credentials_file: true
 
       - name: Set up gcloud CLI
+        if: inputs.cvm_type == 'both' || inputs.cvm_type == matrix.cvm_type
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
         with:
           project_id: hpe-labs-cc
 
       - name: Set up Terraform
+        if: inputs.cvm_type == 'both' || inputs.cvm_type == matrix.cvm_type
         uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_version: 1.9.8
           terraform_wrapper: false
 
       - name: Provision CVM and run TAS E2E test
+        if: inputs.cvm_type == 'both' || inputs.cvm_type == matrix.cvm_type
         timeout-minutes: 165
         env:
           TF_VAR_project_id: hpe-labs-cc
           TF_VAR_region: europe-west4
           TF_VAR_zone: europe-west4-a
+          TAS_CVM_TYPE: ${{ matrix.cvm_type }}
+          TAS_MACHINE_TYPE: ${{ matrix.machine_type }}
+          TAS_MIN_CPU_PLATFORM: ${{ matrix.min_cpu_platform }}
           TAS_REPO_URL: ${{ inputs.tas_repo_url }}
           TAS_BRANCH: ${{ inputs.tas_branch }}
           TAS_COMMIT: ${{ steps.target.outputs.sha }}
@@ -164,6 +221,8 @@ jobs:
           TAS_SEV_PROCESSOR_FAMILY: ${{ inputs.sev_processor_family }}
           TAS_DEV_SEV_MIN_BOOT_LOADER_SVN: ${{ inputs.sev_min_boot_loader_svn }}
           TAS_DEV_SEV_MIN_TEE_SVN: ${{ inputs.sev_min_tee_svn }}
+          TAS_DEV_TDX_PLATFORM_TCB: ${{ inputs.tdx_platform_tcb }}
+          TAS_DEV_TDX_MODULE_TCB: ${{ inputs.tdx_module_tcb }}
           TAS_VM_MAX_RUNTIME_MINUTES: "90"
         run: bash ci/tas-cvm-e2e/run.sh
 

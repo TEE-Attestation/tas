@@ -18,10 +18,11 @@ data "google_compute_subnetwork" "tas_e2e" {
 }
 
 resource "google_compute_instance" "tas_cvm" {
-  name         = "tas-e2e-test-${lower(terraform.workspace)}"
-  machine_type = "n2d-standard-2"
-  zone         = var.zone
-  labels       = local.e2e_labels
+  name             = "tas-e2e-test-${lower(terraform.workspace)}"
+  machine_type     = var.machine_type
+  zone             = var.zone
+  labels           = local.e2e_labels
+  min_cpu_platform = var.min_cpu_platform == "" ? null : var.min_cpu_platform
 
   boot_disk {
     auto_delete = true
@@ -41,7 +42,7 @@ resource "google_compute_instance" "tas_cvm" {
 
   confidential_instance_config {
     enable_confidential_compute = true
-    confidential_instance_type  = "SEV_SNP"
+    confidential_instance_type  = var.cvm_type == "sev-snp" ? "SEV_SNP" : "TDX"
   }
 
   scheduling {
