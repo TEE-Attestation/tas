@@ -4,8 +4,8 @@
 
 ### Overview
 
-The CVM end-to-end (E2E) test checks hardware-backed attestation on a real AMD
-SEV-SNP Confidential VM. Each run provisions a fresh CVM with Terraform, runs a
+The CVM end-to-end (E2E) test checks hardware-backed attestation on real AMD
+SEV-SNP or Intel TDX Confidential VMs. Each run provisions a fresh CVM with Terraform, runs a
 guest script over IAP SSH that installs and builds the latest TAS tools and
 helper repositories, starts TAS with a mock secret backend, has `tas_agent`
 request a secret, checks that the released secret matches the stored one, and
@@ -57,7 +57,10 @@ enabling it in another project.
   account with no OAuth scopes, so untrusted test code cannot use the default
   Compute service account.
 - **Guest test (`guest/setup_and_test_tas.sh`):** Runs on the VM. It installs
-  build prerequisites and stable Rust, detects SEV or TDX, fetches TAS at
+  build prerequisites and stable Rust, detects SEV or TDX, mounts configfs and
+  creates the TAS report slot with the guest-user write access required by the
+  server, then verifies that slot's provider matches the selected platform.
+  It fetches TAS at
   `TAS_COMMIT` and the helper repos at their default-branch commits, then
   builds `tas_agent` and `tas-policy` from their default branches. It starts
   the TAS server with a mock secret backend, creates a policy, and runs
@@ -112,6 +115,9 @@ example values to replace.
 | `TAS_BRANCH` | Required | Branch associated with the tested revision |
 | `TAS_COMMIT` | Empty | Optional lowercase 40-character commit SHA; if empty, the guest resolves the selected branch head |
 | `TAS_VM_MAX_RUNTIME_MINUTES` | `90` | Runtime limit in minutes, 30–240 |
+| `TAS_CVM_TYPE` | `sev-snp` | CVM profile: `sev-snp` or `intel-tdx` |
+| `TAS_MACHINE_TYPE` | Profile default | GCP machine type: `n2d-*` for SEV-SNP or `c3-*`/`c4-*` for TDX |
+| `TAS_MIN_CPU_PLATFORM` | AMD Milan for SEV-SNP | Optional GCP minimum CPU platform; normally empty for TDX |
 | `TF_VARS_FILE` | `ci/tas-cvm-e2e/terraform/cvm/terraform.tfvars` | Optional Terraform variable file |
 
 Keep variable files out of version control and do not store credentials in them.

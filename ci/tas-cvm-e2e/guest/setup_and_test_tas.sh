@@ -172,40 +172,52 @@ if [[ -z "$CVM_TYPE" ]]; then
     *) fail "unknown CPU vendor '$vendor'; set TAS_CVM_TYPE=SEV or TAS_CVM_TYPE=TDX." ;;
   esac
 fi
-PROCESSOR_FAMILY=""
-if [[ "$CVM_TYPE" != SEV ]]; then
-  fail "only SEV-SNP CVMs are currently supported (got '$CVM_TYPE')."
-fi
-# Derive the processor family from the guest CPUID unless the caller explicitly
-# supplied it. Match sev_pytools' CPUID mapping so the policy and certificate
-# family cannot silently diverge.
-derive_sev_processor_family() {
-  local family model
-  family="$(awk -F': *' '/^cpu family[[:space:]]*:/ {print $2; exit}' /proc/cpuinfo)"
-  model="$(awk -F': *' '/^model[[:space:]]*:/ {print $2; exit}' /proc/cpuinfo)"
-  [[ "$family" =~ ^[0-9]+$ && "$model" =~ ^[0-9]+$ ]] ||
-    return 1
-  case "$family:$model" in
-    25:0|25:1|25:8) echo milan ;;
-    25:16|25:17|25:24) echo genoa ;;
-    25:160|25:161) echo bergamo ;;
-    25:176|25:177) echo siena ;;
-    26:* ) echo turin ;;
-    *) return 1 ;;
-  esac
-}
-if [[ -n "${TAS_SEV_PROCESSOR_FAMILY:-}" ]]; then
-  PROCESSOR_FAMILY="$TAS_SEV_PROCESSOR_FAMILY"
-else
-  if ! PROCESSOR_FAMILY="$(derive_sev_processor_family)"; then
-    fail "could not derive AMD SEV-SNP processor family from guest CPUID; set TAS_SEV_PROCESSOR_FAMILY explicitly."
-  fi
-fi
-case "$PROCESSOR_FAMILY" in
-  milan|genoa|bergamo|siena|turin) ;;
-  *) fail "unsupported TAS_SEV_PROCESSOR_FAMILY '$PROCESSOR_FAMILY'; use milan, genoa, bergamo, siena, or turin." ;;
+case "$CVM_TYPE" in
+  SEV|TDX) ;;
+  sev-snp) CVM_TYPE=SEV ;;
+  intel-tdx) CVM_TYPE=TDX ;;
+  *) fail "TAS_CVM_TYPE must be SEV, TDX, sev-snp, or intel-tdx." ;;
 esac
-echo "SEV-SNP processor family: $PROCESSOR_FAMILY"
+vendor="$(awk -F': *' '/^vendor_id/{print $2; exit}' /proc/cpuinfo)"
+case "$CVM_TYPE:$vendor" in
+  SEV:AuthenticAMD|TDX:GenuineIntel) ;;
+  *) fail "CPU vendor '$vendor' does not match requested CVM type '$CVM_TYPE'." ;;
+esac
+PROCESSOR_FAMILY=""
+if [[ "$CVM_TYPE" == SEV ]]; then
+  # Derive the processor family from the guest CPUID unless the caller explicitly
+  # supplied it. Match sev_pytools' CPUID mapping so the policy and certificate
+  # family cannot silently diverge.
+  derive_sev_processor_family() {
+    local family model
+    family="$(awk -F': *' '/^cpu family[[:space:]]*:/ {print $2; exit}' /proc/cpuinfo)"
+    model="$(awk -F': *' '/^model[[:space:]]*:/ {print $2; exit}' /proc/cpuinfo)"
+    [[ "$family" =~ ^[0-9]+$ && "$model" =~ ^[0-9]+$ ]] ||
+      return 1
+    case "$family:$model" in
+      25:0|25:1|25:8) echo milan ;;
+      25:16|25:17|25:24) echo genoa ;;
+      25:160|25:161) echo bergamo ;;
+      25:176|25:177) echo siena ;;
+      26:* ) echo turin ;;
+      *) return 1 ;;
+    esac
+  }
+  if [[ -n "${TAS_SEV_PROCESSOR_FAMILY:-}" ]]; then
+    PROCESSOR_FAMILY="$TAS_SEV_PROCESSOR_FAMILY"
+  else
+    if ! PROCESSOR_FAMILY="$(derive_sev_processor_family)"; then
+      fail "could not derive AMD SEV-SNP processor family from guest CPUID; set TAS_SEV_PROCESSOR_FAMILY explicitly."
+    fi
+  fi
+  case "$PROCESSOR_FAMILY" in
+    milan|genoa|bergamo|siena|turin) ;;
+    *) fail "unsupported TAS_SEV_PROCESSOR_FAMILY '$PROCESSOR_FAMILY'; use milan, genoa, bergamo, siena, or turin." ;;
+  esac
+  echo "SEV-SNP processor family: $PROCESSOR_FAMILY"
+else
+  echo "Intel TDX guest detected"
+fi
 # The agent collects evidence through configfs/tsm; load the guest driver and
 # verify the interface exists before spending time on the rest of the setup.
 if [[ "$CVM_TYPE" == SEV ]]; then
@@ -217,10 +229,29 @@ if ! mountpoint -q /sys/kernel/config; then
   sudo mount -t configfs configfs /sys/kernel/config ||
     fail "could not mount configfs at /sys/kernel/config."
 fi
-if [[ ! -d /sys/kernel/config/tsm/report ]]; then
+TSM_REPORT_DIR=/sys/kernel/config/tsm/report
+TSM_SLOT="$TSM_REPORT_DIR/tas"
+if [[ ! -d "$TSM_REPORT_DIR" ]]; then
   fail "configfs/tsm evidence support is unavailable (/sys/kernel/config/tsm/report missing). This test requires a real $CVM_TYPE guest."
 fi
-echo "Detected CVM type: SEV-SNP"
+if [[ ! -d "$TSM_SLOT" ]]; then
+  sudo mkdir "$TSM_SLOT" ||
+    fail "could not create the TAS configfs-tsm report slot at '$TSM_SLOT'."
+fi
+[[ -e "$TSM_SLOT/inblob" ]] ||
+  fail "configfs-tsm report slot '$TSM_SLOT' does not expose inblob."
+sudo chown "$(id -u):$(id -g)" "$TSM_SLOT/inblob" ||
+  fail "could not grant the TAS test user access to '$TSM_SLOT/inblob'."
+expected_provider=""
+if [[ "$CVM_TYPE" == SEV ]]; then
+  expected_provider=sev_guest
+else
+  expected_provider=tdx_guest
+fi
+provider="$(cat "$TSM_SLOT/provider" 2>/dev/null | tr -d '[:space:]' || true)"
+[[ "$provider" == "$expected_provider" ]] ||
+  fail "configfs-tsm provider '$provider' at '$TSM_SLOT' does not match requested $CVM_TYPE guest (expected '$expected_provider')."
+echo "Detected CVM type: $CVM_TYPE (provider: $provider)"
 
 echo "==> Preparing repositories"
 mkdir -p "$STACK_DIR"

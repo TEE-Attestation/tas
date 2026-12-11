@@ -27,6 +27,29 @@ variable "subnetwork_name" {
   default     = "tas-e2e-test"
 }
 
+variable "cvm_type" {
+  description = "Confidential VM technology"
+  type        = string
+  default     = "sev-snp"
+
+  validation {
+    condition     = contains(["sev-snp", "intel-tdx"], var.cvm_type)
+    error_message = "cvm_type must be sev-snp or intel-tdx."
+  }
+}
+
+variable "machine_type" {
+  description = "GCP machine type for the selected CVM profile"
+  type        = string
+  default     = "n2d-standard-2"
+}
+
+variable "min_cpu_platform" {
+  description = "Optional minimum CPU platform; empty for platform-neutral TDX runs"
+  type        = string
+  default     = "AMD Milan"
+}
+
 variable "vm_max_runtime_minutes" {
   description = "Minutes before Compute Engine deletes the running test VM"
   type        = number
