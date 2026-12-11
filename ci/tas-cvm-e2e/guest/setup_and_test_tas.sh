@@ -44,6 +44,7 @@ TDX_PYTOOLS_COMMIT="${TDX_PYTOOLS_COMMIT:-}"
 NVIDIA_PYTOOLS_COMMIT="${NVIDIA_PYTOOLS_COMMIT:-}"
 TAS_AGENT_COMMIT="${TAS_AGENT_COMMIT:-}"
 TAS_POLICY_CLI_COMMIT="${TAS_POLICY_CLI_COMMIT:-}"
+TAS_AGENT_RSA_BITS="${TAS_AGENT_RSA_BITS:-}"
 TOOL_BUILD_DIR="${TAS_TOOL_BUILD_DIR:-$STACK_DIR/.tas-tool-build}"
 TOOL_SOURCE_DIR="$TOOL_BUILD_DIR/src"
 TOOL_BIN_DIR="$TOOL_BUILD_DIR/bin"
@@ -80,6 +81,10 @@ for commit_var in TAS_COMMIT SEV_PYTOOLS_COMMIT TDX_PYTOOLS_COMMIT NVIDIA_PYTOOL
     exit 1
   fi
 done
+if [[ -n "$TAS_AGENT_RSA_BITS" && ! "$TAS_AGENT_RSA_BITS" =~ ^(2048|3072|4096)$ ]]; then
+  echo "TAS_AGENT_RSA_BITS must be empty, 2048, 3072, or 4096." >&2
+  exit 1
+fi
 
 if [[ ! "$DEV_SEV_MIN_BOOT_LOADER_SVN" =~ ^[0-9]{1,3}$ ]] ||
   (( DEV_SEV_MIN_BOOT_LOADER_SVN > 255 )); then
@@ -289,6 +294,20 @@ for repo in tas_agent tas_policy_cli; do
   install -m 0755 "$source/target/release/$binary" "$TOOL_BIN_DIR/$binary"
   echo "Built $repo ($(git -C "$source" rev-parse HEAD))"
 done
+# An agent without --rsa-bits rejects the flag only when it runs, after the
+# script builds and starts the TAS server. Check the help text of the agent
+# now so that a mismatched commit fails early. Capture the text first. With
+# pipefail, a pipe into grep -q can fail: grep exits at the first match and
+# the agent then gets SIGPIPE.
+if [[ -n "$TAS_AGENT_RSA_BITS" ]]; then
+  agent_help="$("$TOOL_BIN_DIR/tas_agent" --help)" ||
+    fail "could not read tas_agent --help at commit $TAS_AGENT_COMMIT."
+  [[ "$agent_help" == *--rsa-bits* ]] ||
+    fail "tas_agent at commit $TAS_AGENT_COMMIT does not support --rsa-bits." \
+      "Set tas_agent_commit to a commit that does, or leave" \
+      "tas_agent_rsa_bits empty."
+  echo "tas_agent supports --rsa-bits; using $TAS_AGENT_RSA_BITS bits."
+fi
 TAS_COMMIT="$(git -C "$STACK_DIR/tas" rev-parse HEAD)"
 echo "TAS server source: $TAS_REPO_URL ($TAS_BRANCH, commit $TAS_COMMIT)"
 echo "Rust toolchain: $(rustc --version); $(cargo --version)"
@@ -433,11 +452,22 @@ echo "Running tas_agent (requires sudo for TEE evidence collection)..."
 # The agent requires elevated access to read hardware-backed guest evidence;
 # its output is captured separately from diagnostics for exact secret checking.
 sudo -v || fail "sudo authentication failed; tas_agent needs root to collect TEE evidence."
+AGENT_ARGS=()
+if [[ -n "$TAS_AGENT_RSA_BITS" ]]; then
+  AGENT_ARGS+=(--rsa-bits "$TAS_AGENT_RSA_BITS")
+fi
 # shellcheck disable=SC2024  # output files should be owned by the invoking user
 if ! sudo "$TOOL_BIN_DIR/tas_agent" \
-    -c "$CONFIG_DIR/agent.toml" --policy-id "$POLICY_ID" \
+    -c "$CONFIG_DIR/agent.toml" --policy-id "$POLICY_ID" "${AGENT_ARGS[@]}" \
     > "$AGENT_OUT" 2> "$AGENT_LOG"; then
   fail "tas_agent failed to attest and fetch the secret (see $AGENT_LOG)."
+fi
+if [[ "$TAS_AGENT_RSA_BITS" == 4096 ]] &&
+  ! grep -Fq "EXPERIMENTAL: RSA-4096 secret wrapping is enabled" "$AGENT_LOG"; then
+  fail "tas_agent did not confirm that experimental RSA-4096 secret wrapping was enabled."
+fi
+if [[ "$TAS_AGENT_RSA_BITS" == 4096 ]]; then
+  echo "Confirmed experimental RSA-4096 secret wrapping from tas_agent log."
 fi
 
 RELEASED_SECRET="$(< "$AGENT_OUT")"

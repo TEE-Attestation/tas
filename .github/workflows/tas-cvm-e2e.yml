@@ -38,6 +38,10 @@ on:
         description: "Optional 40-character tas-policy CLI commit SHA"
         required: false
         type: string
+      tas_agent_rsa_bits:
+        description: "Optional tas_agent wrapping-key size: 2048, 3072, or 4096"
+        required: false
+        type: string
       sev_processor_family:
         description: "Optional SEV-SNP processor family (defaults to guest CPUID detection)"
         required: false
@@ -96,6 +100,7 @@ jobs:
           NVIDIA_PYTOOLS_COMMIT: ${{ inputs.nvidia_pytools_commit }}
           TAS_AGENT_COMMIT: ${{ inputs.tas_agent_commit }}
           TAS_POLICY_CLI_COMMIT: ${{ inputs.tas_policy_cli_commit }}
+          TAS_AGENT_RSA_BITS: ${{ inputs.tas_agent_rsa_bits }}
           TAS_SEV_PROCESSOR_FAMILY: ${{ inputs.sev_processor_family }}
           TAS_DEV_SEV_MIN_BOOT_LOADER_SVN: ${{ inputs.sev_min_boot_loader_svn }}
           TAS_DEV_SEV_MIN_TEE_SVN: ${{ inputs.sev_min_tee_svn }}
@@ -119,6 +124,10 @@ jobs:
               exit 1
             }
           done
+          [[ -z "$TAS_AGENT_RSA_BITS" || "$TAS_AGENT_RSA_BITS" =~ ^(2048|3072|4096)$ ]] || {
+            echo "tas_agent_rsa_bits must be empty, 2048, 3072, or 4096." >&2
+            exit 1
+          }
           [[ -z "$TAS_SEV_PROCESSOR_FAMILY" || "$TAS_SEV_PROCESSOR_FAMILY" =~ ^(milan|genoa|bergamo|siena|turin)$ ]] || {
             echo "sev_processor_family must be milan, genoa, bergamo, siena, or turin." >&2
             exit 1
@@ -161,6 +170,7 @@ jobs:
           NVIDIA_PYTOOLS_COMMIT: ${{ inputs.nvidia_pytools_commit }}
           TAS_AGENT_COMMIT: ${{ inputs.tas_agent_commit }}
           TAS_POLICY_CLI_COMMIT: ${{ inputs.tas_policy_cli_commit }}
+          TAS_AGENT_RSA_BITS: ${{ inputs.tas_agent_rsa_bits }}
           TAS_SEV_PROCESSOR_FAMILY: ${{ inputs.sev_processor_family }}
           TAS_DEV_SEV_MIN_BOOT_LOADER_SVN: ${{ inputs.sev_min_boot_loader_svn }}
           TAS_DEV_SEV_MIN_TEE_SVN: ${{ inputs.sev_min_tee_svn }}
