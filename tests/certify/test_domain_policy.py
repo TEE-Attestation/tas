@@ -637,6 +637,50 @@ class TestDomainVerify:
         assert err == "GPU 0: bad evidence"
         assert verify_calls["n"] == 0
 
+    def _tdx_domain_verify(self, app, policy_store, redis, monkeypatch, evidence):
+        """Run a two-member TDX domain whose members both deny the quote."""
+        _seed_domain(redis, "prod", ["pol-a", "pol-b"], tee_type="intel-tdx")
+        calls = []
+
+        def _verify(redis_client, nonce, tee_type, tee_evidence, policy_json, **kwargs):
+            calls.append(policy_json["metadata"]["policy_id"])
+            return False, "TDX verification failed"
+
+        monkeypatch.setattr(tas_vm, "verify", _verify)
+        with app.app_context():
+            result = tas_vm.domain_verify(
+                policy_store, redis, "nonce", "intel-tdx", evidence, "prod"
+            )
+        return result, calls
+
+    def test_unparseable_tdx_quote_short_circuits_domain(
+        self, app, policy_store, redis, monkeypatch
+    ):
+        evidence = base64.b64encode(b"\x01").decode()
+        result, calls = self._tdx_domain_verify(
+            app, policy_store, redis, monkeypatch, evidence
+        )
+        assert result == (False, None, "TDX verification failed")
+        assert calls == ["pol-a"]
+
+    @pytest.mark.parametrize(
+        "pck_cert_chain, expected_calls",
+        [(None, ["pol-a"]), (Mock(), ["pol-a", "pol-b"])],
+        ids=["no-pck-chain", "with-pck-chain"],
+    )
+    def test_tdx_quote_without_pck_chain_short_circuits_domain(
+        self, app, policy_store, redis, monkeypatch, pck_cert_chain, expected_calls
+    ):
+        # A quote with a PCK chain can still satisfy another member's rules.
+        quote = Mock()
+        quote.signature_data.qe_cert_data.pck_cert_chain = pck_cert_chain
+        monkeypatch.setattr(tas_vm.tdx.Quote, "unpack", lambda data: quote)
+        result, calls = self._tdx_domain_verify(
+            app, policy_store, redis, monkeypatch, base64.b64encode(b"q").decode()
+        )
+        assert result == (False, None, "TDX verification failed")
+        assert calls == expected_calls
+
     def test_shared_gpu_results_apply_each_candidate_policy(
         self, app, redis, policy_store, monkeypatch
     ):
