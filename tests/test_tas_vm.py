@@ -471,6 +471,20 @@ class TestTdxVerifierFailsClosed:
         # The certify route returns this string to the client.
         assert (ok, err) == (False, "TDX verification failed")
 
+    def test_missing_pck_chain_is_the_generic_denial(self):
+        from tas.tas_vm import tdx_vm_verify
+
+        quote = MagicMock()
+        quote.signature_data.qe_cert_data.pck_cert_chain = None
+        with (
+            patch("tas.tas_vm.tdx.Quote.unpack", return_value=quote),
+            patch("tas.tas_vm.tdx_get_collateral_from_redis") as cache,
+        ):
+            ok, err = tdx_vm_verify(MagicMock(), "n" * 64, b"\x01", self.POLICY)
+
+        assert (ok, err) == (False, "TDX verification failed")
+        cache.assert_not_called()
+
     @pytest.mark.parametrize("cached", [True, False])
     def test_well_formed_evidence_still_reaches_policy_validation(self, cached):
         """Pins the control flow that now sits inside the try block."""
