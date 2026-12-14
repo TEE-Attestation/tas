@@ -1685,6 +1685,21 @@ def verify(
     return result
 
 
+def _tdx_quote_unusable(tee_evidence: str) -> bool:
+    """
+    True if the evidence does not decode to a TDX quote with a PCK chain.
+
+    :func:`verify` denies such evidence for every certify-policy, so
+    domain_verify stops at the first denial and does not evaluate the other
+    policies.
+    """
+    try:
+        quote = tdx.Quote.unpack(base64.b64decode(tee_evidence))
+    except Exception:
+        return True
+    return quote.signature_data.qe_cert_data.pck_cert_chain is None
+
+
 def domain_verify(
     policy_store,
     redis_client,
@@ -1882,6 +1897,14 @@ def domain_verify(
             f"'{domain_policy_id}': {verify_error}"
         )
         last_error = verify_error
+        # Like invalid GPU evidence: no certify-policy can accept this quote,
+        # so do not fetch and evaluate the other candidates.
+        if tee_type == "intel-tdx" and _tdx_quote_unusable(tee_evidence):
+            logger.info(
+                "TDX quote is unparseable or lacks a PCK chain; no other certify "
+                f"policy for domain '{domain_policy_id}' can accept it"
+            )
+            break
 
     result = (
         False,

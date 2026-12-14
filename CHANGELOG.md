@@ -39,6 +39,8 @@ All notable changes to this project are documented here. The format follows
 - README no longer opens with the experimental-software notice, and its
   Upcoming Changes section is gone; the `/policy/v0/*` deprecation is still
   documented in the API table.
+- Certify skips the other certify-policies after one denies an Intel TDX
+  quote that is unparseable or lacks a PCK chain.
 
 ### Fixed
 
