@@ -30,7 +30,12 @@ from cryptography.hazmat.primitives.asymmetric import ec, padding, utils
 from flask import current_app
 
 from tas.components import SUPPORTED_GPU_TYPES
-from tas.types import DomainVerificationResult, VerificationResult, VerifiedGpuResult
+from tas.types import (
+    DomainVerificationResult,
+    TDXCollateral,
+    VerificationResult,
+    VerifiedGpuResult,
+)
 
 if TYPE_CHECKING:
     from nvidia_pytools import GpuClaims, GpuCollateral, GpuCollateralRefs
@@ -346,7 +351,7 @@ def _as_str(value: bytes | str) -> str:
 
 def tdx_get_collateral_from_redis(
     redis_client: redis.StrictRedis, fmspc: str, update: str
-) -> dict[str, Any] | None:
+) -> TDXCollateral | None:
     """
     Fetches TDX collateral (certificates and CRLs) from Redis based on FMSPC and update parameters.
 
@@ -449,10 +454,24 @@ def tdx_get_collateral_from_redis(
                 log_function_exit("tdx_get_collateral_from_redis", None)
                 return None
 
+        # The checks above guarantee every required key. A new dict with the
+        # same key order lets the type checker see it as TDXCollateral.
+        loaded: TDXCollateral = {
+            "fmspc": fmspc,
+            "update": update,
+            "root_cert": collateral["root_cert"],
+            "root_crl": collateral["root_crl"],
+            "leaf_crl": collateral["leaf_crl"],
+            "qe_identity_certs": collateral["qe_identity_certs"],
+            "tcb_info_certs": collateral["tcb_info_certs"],
+            "qe_identity_raw": collateral["qe_identity_raw"],
+            "tcb_info_raw": collateral["tcb_info_raw"],
+        }
+
         logger.info(f"Successfully loaded TDX collateral from Redis")
-        logger.debug(f"Collateral keys loaded: {list(collateral.keys())}")
+        logger.debug(f"Collateral keys loaded: {list(loaded.keys())}")
         log_function_exit("tdx_get_collateral_from_redis", "collateral loaded")
-        return collateral
+        return loaded
 
     except Exception as e:
         logger.error(f"Failed to parse TDX collateral from Redis: {e}")
@@ -464,7 +483,7 @@ def tdx_save_collateral_to_redis(
     redis_client: redis.StrictRedis,
     fmspc: str,
     update: str,
-    collateral: dict[str, Any],
+    collateral: TDXCollateral,
 ) -> bool:
     """
     Saves TDX collateral (certificates and CRLs) to Redis.
@@ -903,9 +922,16 @@ def sev_vm_verify(
         report = sev.AttestationReport.unpack(decoded_evidence)
         vcek = sev_get_vcek(redis_client, report)
         family = sev_processor_family(report, vcek)
-        fetched = vcek is None
+        # Pyrefly needs `family is None` here: it narrows `family` from
+        # `ProcType | None` to `ProcType` for the code below. A cached VCEK
+        # always yields a family, so at runtime the test is `vcek is None`.
+        # If you simplify the condition, Pyrefly then fails.
+        # Assign in both branches so Pyrefly verifies `fetched` is always defined.
         if vcek is None or family is None:
             vcek, family = sev_fetch_vcek_kds(report, family)
+            fetched = True
+        else:
+            fetched = False
         logger.info(f"Processor family: {family.value}")
         crl = sev_get_crl(redis_client, family)
     except Exception as e:
@@ -1002,13 +1028,17 @@ def tdx_vm_verify(
         # Extract FMSPC from quote to fetch collateral
         pck_cert_chain = quote.signature_data.qe_cert_data.pck_cert_chain
         if pck_cert_chain is None:
-            return False, "TDX quote is missing PCK certificate chain"
+            # Raise, not return: the generic denial below must handle this
+            # exactly as it handled the AttributeError before this check.
+            raise ValueError("TDX quote is missing PCK certificate chain")
         sgx_exts = pck_cert_chain.get_sgx_extensions()
         fmspc_hex = sgx_exts["FMSPC"].hex()
         logger.debug(f"FMSPC: {fmspc_hex}")
         fmspc = tdx.fetch.validate_fmspc(fmspc_hex)
 
-        collateral = tdx_get_collateral_from_redis(redis_client, fmspc, update)
+        collateral: TDXCollateral | None = tdx_get_collateral_from_redis(
+            redis_client, fmspc, update
+        )
         if collateral is None:
             logger.info("No collateral found in Redis, fetching from Intel KDS")
             # Get cert and CRL materials from Intel KDS
@@ -1040,8 +1070,10 @@ def tdx_vm_verify(
             tdx_save_collateral_to_redis(redis_client, fmspc, update, collateral)
 
         collateral["sgx_extensions"] = sgx_exts
+        # tdx_pytools declares Dict[str, Any], which a TypedDict cannot match;
+        # cast() returns the same object, so the call itself is unchanged.
         _, tcb_dict, combined_status = tdx.verify.perform_verification_checks(
-            quote, collateral
+            quote, cast(dict[str, Any], collateral)
         )
         logger.info(f"TDX combined status: {combined_status}")
     except Exception as e:
