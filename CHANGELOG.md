@@ -15,14 +15,17 @@ All notable changes to this project are documented here. The format follows
   control the local GPU verification verdict with nvidia_pytools ≥ 1.1.0,
   whose defaults fail verification on OCSP problems and expired certificate
   chains. The settings are ignored by nvidia_pytools 1.0.0.
-- **Alpha:** `PUT /management/policy/alphav1/update/<policy_id>` atomically
-  replaces an existing secret-release policy, so a policy can be updated without
-  a delete followed by a re-create. It is experimental and can change or be
-  removed in any release. It returns 404 if the policy does not exist and 400 if
-  `metadata.policy_id` differs from the ID in the URL. Supported on the Redis
-  and PostgreSQL policy backends. `PolicyStore` gains an `update()` method whose
-  default raises `PolicyUpdateNotSupported`, which the endpoint reports as 501;
-  the etcd-protected store does not implement it yet and returns 501, so clients
+- **Alpha:** `PUT /management/policy/alphav1/update/<policy_id>` replaces a
+  secret-release policy in a single operation, so you can update a policy
+  without a delete followed by a re-create. It does not update certify-policies
+  or domain-policies; for those, delete and re-create the policy. It is
+  experimental, and the maintainers can change or remove it in any release.
+  Concurrent updates to the same policy are last-write-wins. It returns 404 if
+  the policy does not exist and 400 if `metadata.policy_id` differs from the ID
+  in the URL. Supported on the Redis and PostgreSQL policy backends.
+  `PolicyStore` gains an `update()` method whose default raises
+  `PolicyUpdateNotSupported`, which the endpoint reports as 501; the
+  etcd-protected store does not implement it yet and returns 501, so clients
   must fall back to delete and re-create in that mode.
 - `RELEASING.md` (release checklist), `docs/COMPATIBILITY.md` (pytools pins and
   REST API versions per release) and `scripts/check_versions.sh`, which CI runs
