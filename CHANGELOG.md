@@ -27,6 +27,16 @@ All notable changes to this project are documented here. The format follows
   `PolicyUpdateNotSupported`, which the endpoint reports as 501; the
   etcd-protected store does not implement it yet and returns 501, so clients
   must fall back to delete and re-create in that mode.
+- `GET /management/policy/v0/list` accepts optional `policy_type` (`SEV` or
+  `TDX`, case-insensitive) and `key_id` query filters, which combine with AND.
+  Without them the response is unchanged.
+- `GET /management/policy/v0/get/<policy_id>?view=summary` returns only a
+  summary (identifying metadata, `signed` and the expected measurement) instead
+  of the whole policy. The default, `view=full`, is unchanged.
+- Every management policy request writes a structured JSON event to the
+  `tas.audit` logger with the action, outcome, status, source IP, policy ID and
+  `key_id`, never the policy contents. Rejected and unauthenticated requests are
+  included. See [Audit events](docs/POLICY.md#audit-events).
 - `RELEASING.md` (release checklist), `docs/COMPATIBILITY.md` (pytools pins and
   REST API versions per release) and `scripts/check_versions.sh`, which CI runs
   to keep the version, the pytools pins and the compatibility table in

@@ -451,7 +451,35 @@ curl -X PUT http://localhost:5001/management/policy/alphav1/update/my-sev-policy
 
 # Expected response:
 # {"message": "Policy 'policy:my-sev-policy-001' updated successfully"}
+
+# List policies, optionally filtered by type (SEV or TDX) and/or key_id.
+# Filters combine with AND; an unsupported policy_type returns 400.
+curl -H "X-MANAGEMENT-API-KEY: $TAS_MANAGEMENT_API_KEY" \
+  "http://localhost:5001/management/policy/v0/list?policy_type=SEV&key_id=my-secret-id"
+
+# Get only a summary (identifying fields and the expected measurement) instead
+# of the whole document. The default, view=full, is unchanged.
+curl -H "X-MANAGEMENT-API-KEY: $TAS_MANAGEMENT_API_KEY" \
+  "http://localhost:5001/management/policy/v0/get/my-sev-policy-001?view=summary"
 ```
+
+### Audit events
+
+Every management policy request (create, update, delete, get and list,
+including requests that were rejected or failed authentication) writes one
+JSON line to the `tas.audit` logger. It records the action, outcome, HTTP
+status and caller IP address, plus the policy ID and, for create and update, the
+`key_id`. It never contains the policy document or its rules. Successful
+requests log at INFO and everything else at WARNING, so a log shipper can
+forward the `tas.audit` logger to a SIEM and alert on `outcome` other than `ok`.
+
+```json
+{"event": "policy_audit", "action": "update", "namespace": "policy", "policy_id": "my-sev-policy-001", "key_id": "my-secret-id", "outcome": "ok", "status": 200, "source_ip": "10.0.0.5"}
+```
+
+TAS has a single management API key, so the event identifies the caller by IP
+address only, not by user. Events go to the normal TAS log destination; they
+are not stored in the policy database.
 
 ## Validation Rule Types
 

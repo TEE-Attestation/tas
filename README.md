@@ -569,8 +569,8 @@ curl -H "X-API-KEY: your-api-key" http://localhost:5000/version
 |----------|--------|-------------|-------------|
 | `/management/policy/v0/store` | POST | `X-MANAGEMENT-API-KEY` | Store security policy |
 | `/management/policy/alphav1/update/<key>` | PUT | `X-MANAGEMENT-API-KEY` | **Experimental (Alpha)**: replace an existing security policy (404 if it does not exist). The etcd-protected store returns 501. See [COMPATIBILITY.md](docs/COMPATIBILITY.md#rest-api-versions) |
-| `/management/policy/v0/get/<key>` | GET | `X-MANAGEMENT-API-KEY` | Retrieve security policy |
-| `/management/policy/v0/list` | GET | `X-MANAGEMENT-API-KEY` | List all policies |
+| `/management/policy/v0/get/<key>` | GET | `X-MANAGEMENT-API-KEY` | Retrieve security policy (`?view=summary` for identifying fields and measurement only) |
+| `/management/policy/v0/list` | GET | `X-MANAGEMENT-API-KEY` | List policies (optional `?policy_type=SEV\|TDX` and `?key_id=` filters) |
 | `/management/policy/v0/delete/<key>` | DELETE | `X-MANAGEMENT-API-KEY` | Delete security policy |
 | `/attest/v0/report` | POST | none by default; `X-MANAGEMENT-API-KEY` when `TAS_ATTEST_REQUIRE_MANAGEMENT_API_KEY=true` | Raw attestation report of the CVM running TAS, bound to the caller's nonce and to TAS's TLS certificate, for verifying TAS before trusting it (see `sev-verify-tas` in sev_pytools). Globally rate-limited (`TAS_ATTEST_RATE_LIMIT`, default 2 per minute) |
 

@@ -9,6 +9,7 @@
 
 import base64
 import json
+import logging
 import os
 from unittest.mock import MagicMock
 
@@ -364,6 +365,163 @@ class TestManagementListPolicies:
         assert data["count"] == 1
         assert data["policies"][0]["policy_id"] == "test-sev-policy-001"
         assert data["policies"][0]["key_id"] == "test-key-1"
+
+
+def _seed(app, policy_id, policy_type="SEV", key_id="key-a", measurement=None):
+    policy = json.loads(json.dumps(VALID_POLICY_PAYLOAD))
+    policy["metadata"].update(
+        {"policy_id": policy_id, "policy_type": policy_type, "key_id": key_id}
+    )
+    if measurement:
+        policy["validation_rules"]["measurement"] = {"exact_match": measurement}
+    app.extensions["redis"].set(f"policy:{policy_id}", json.dumps(policy))
+
+
+class TestManagementListFilters:
+    @pytest.fixture()
+    def seeded(self, app):
+        _seed(app, "sev-1", "SEV", "key-a")
+        _seed(app, "sev-2", "sev", "key-b")
+        _seed(app, "tdx-1", "TDX", "key-a")
+
+    def _ids(self, client, mgmt_headers, query):
+        resp = client.get(f"/management/policy/v0/list{query}", headers=mgmt_headers)
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert data["count"] == len(data["policies"])
+        return sorted(p["policy_id"] for p in data["policies"])
+
+    def test_no_filter_lists_everything(self, client, mgmt_headers, seeded):
+        assert self._ids(client, mgmt_headers, "") == ["sev-1", "sev-2", "tdx-1"]
+
+    def test_filter_by_policy_type_is_case_insensitive(
+        self, client, mgmt_headers, seeded
+    ):
+        assert self._ids(client, mgmt_headers, "?policy_type=SEV") == [
+            "sev-1",
+            "sev-2",
+        ]
+        assert self._ids(client, mgmt_headers, "?policy_type=tdx") == ["tdx-1"]
+
+    def test_filter_by_key_id(self, client, mgmt_headers, seeded):
+        assert self._ids(client, mgmt_headers, "?key_id=key-a") == ["sev-1", "tdx-1"]
+        assert self._ids(client, mgmt_headers, "?key_id=missing") == []
+
+    def test_filters_combine(self, client, mgmt_headers, seeded):
+        assert self._ids(client, mgmt_headers, "?policy_type=SEV&key_id=key-a") == [
+            "sev-1"
+        ]
+
+    @pytest.mark.parametrize("query", ["?policy_type=ARM", "?policy_type=", "?key_id="])
+    def test_invalid_filter_is_rejected(self, client, mgmt_headers, seeded, query):
+        resp = client.get(f"/management/policy/v0/list{query}", headers=mgmt_headers)
+        assert resp.status_code == 400
+        assert "error" in resp.get_json()
+
+
+class TestManagementGetView:
+    def test_default_view_is_the_full_policy(self, client, mgmt_headers, app):
+        _seed(app, "p1", measurement="abc")
+        data = client.get("/management/policy/v0/get/p1", headers=mgmt_headers).json
+        assert data["policy"]["validation_rules"]["measurement"] == {
+            "exact_match": "abc"
+        }
+        assert "summary" not in data
+
+    def test_summary_view_projects_fields_without_rules(
+        self, client, mgmt_headers, app
+    ):
+        _seed(app, "p1", key_id="key-a", measurement="abc")
+        resp = client.get(
+            "/management/policy/v0/get/p1?view=summary", headers=mgmt_headers
+        )
+        assert resp.status_code == 200
+        data = resp.get_json()
+        assert "policy" not in data
+        assert data["policy_key"] == "policy:p1"
+        assert data["summary"]["key_id"] == "key-a"
+        assert data["summary"]["measurement"] == "abc"
+        assert data["summary"]["signed"] is False
+        assert "validation_rules" not in data["summary"]
+
+    def test_summary_without_measurement_rule_is_null(self, client, mgmt_headers, app):
+        _seed(app, "p1")
+        data = client.get(
+            "/management/policy/v0/get/p1?view=summary", headers=mgmt_headers
+        ).get_json()
+        assert data["summary"]["measurement"] is None
+
+    def test_unknown_view_is_rejected(self, client, mgmt_headers, app):
+        _seed(app, "p1")
+        resp = client.get("/management/policy/v0/get/p1?view=x", headers=mgmt_headers)
+        assert resp.status_code == 400
+
+
+class TestManagementAuditEvents:
+    @staticmethod
+    def _events(caplog):
+        return [
+            json.loads(r.getMessage())
+            for r in caplog.records
+            if r.name == "tas.audit" and r.getMessage().startswith("{")
+        ]
+
+    def test_each_policy_action_is_audited(self, client, mgmt_headers, app, caplog):
+        caplog.set_level(logging.INFO, logger="tas.audit")
+        payload = json.loads(json.dumps(VALID_POLICY_PAYLOAD))
+        pid = payload["metadata"]["policy_id"]
+        client.post("/management/policy/v0/store", headers=mgmt_headers, json=payload)
+        client.put(
+            f"/management/policy/alphav1/update/{pid}",
+            headers=mgmt_headers,
+            json=payload,
+        )
+        client.get(f"/management/policy/v0/get/{pid}", headers=mgmt_headers)
+        client.get("/management/policy/v0/list", headers=mgmt_headers)
+        client.delete(f"/management/policy/v0/delete/{pid}", headers=mgmt_headers)
+
+        events = self._events(caplog)
+        assert [e["action"] for e in events] == [
+            "create",
+            "update",
+            "get",
+            "list",
+            "delete",
+        ]
+        assert all(e["outcome"] == "ok" and e["status"] < 400 for e in events)
+        assert events[0]["policy_id"] == pid
+        assert events[0]["key_id"] == payload["metadata"]["key_id"]
+        assert "policy_id" not in events[3]
+
+    def test_denied_and_rejected_requests_are_audited(
+        self, client, mgmt_headers, client_headers, caplog
+    ):
+        caplog.set_level(logging.INFO, logger="tas.audit")
+        client.delete("/management/policy/v0/delete/nope", headers=client_headers)
+        client.delete("/management/policy/v0/delete/nope", headers=mgmt_headers)
+
+        denied, missing = self._events(caplog)
+        assert (denied["outcome"], denied["status"]) == ("denied", 401)
+        assert (missing["outcome"], missing["status"]) == ("rejected", 404)
+        assert denied["policy_id"] == "nope"
+
+    def test_audit_event_never_contains_policy_content(
+        self, client, mgmt_headers, caplog
+    ):
+        caplog.set_level(logging.DEBUG, logger="tas.audit")
+        payload = json.loads(json.dumps(VALID_POLICY_PAYLOAD))
+        payload["validation_rules"]["host_data"]["exact_match"] = "SECRET-RULE-VALUE"
+        client.post("/management/policy/v0/store", headers=mgmt_headers, json=payload)
+        audit_text = " ".join(
+            r.getMessage() for r in caplog.records if r.name == "tas.audit"
+        )
+        assert audit_text
+        assert "SECRET-RULE-VALUE" not in audit_text
+
+    def test_status_endpoint_is_not_audited(self, client, mgmt_headers, caplog):
+        caplog.set_level(logging.INFO, logger="tas.audit")
+        client.get("/management/status", headers=mgmt_headers)
+        assert self._events(caplog) == []
 
 
 class TestManagementUpdatePolicy:

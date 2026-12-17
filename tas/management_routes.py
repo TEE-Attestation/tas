@@ -11,12 +11,14 @@
 #
 
 import json
+import logging
 from contextlib import closing
 
 from flask import Blueprint, current_app, jsonify, request
 
 from .auth import authenticate_management_request
 from .policy_helper import (
+    SUPPORTED_POLICY_TYPES,
     check_signature_for_store,
     is_policy_signed,
     validate_policy_key,
@@ -31,8 +33,67 @@ from .policy_store import (
 from .tas_logging import get_logger
 
 logger = get_logger(__name__)
+audit_logger = get_logger("tas.audit")
 
 management_bp = Blueprint("management", __name__, url_prefix="/management")
+
+_AUDIT_ACTIONS = {
+    "management.store_policy": "create",
+    "management.update_policy": "update",
+    "management.delete_policy": "delete",
+    "management.get_policy": "get",
+    "management.list_policies": "list",
+}
+
+
+@management_bp.after_request
+def _audit_policy_request(response):
+    """Write one structured audit event for every management policy request.
+
+    The event records who called what and how it ended, never the policy
+    document. Rejected requests (bad management key, invalid input) are
+    included, so failed attempts are visible as well as changes.
+    """
+    action = _AUDIT_ACTIONS.get(request.endpoint or "")
+    if action is None:
+        return response
+
+    status = response.status_code
+    if status < 400:
+        outcome = "ok"
+    elif status in (401, 403):
+        outcome = "denied"
+    elif status >= 500:
+        outcome = "error"
+    else:
+        outcome = "rejected"
+
+    policy_id = (request.view_args or {}).get("policy_id")
+    key_id = None
+    if action in ("create", "update"):
+        body = request.get_json(silent=True)
+        metadata = body.get("metadata") if isinstance(body, dict) else None
+        if isinstance(metadata, dict):
+            if policy_id is None and isinstance(metadata.get("policy_id"), str):
+                policy_id = metadata["policy_id"][:256]
+            if isinstance(metadata.get("key_id"), str):
+                key_id = metadata["key_id"][:256]
+
+    event = {
+        "event": "policy_audit",
+        "action": action,
+        "namespace": POLICY_NAMESPACE,
+        "policy_id": policy_id,
+        "key_id": key_id,
+        "outcome": outcome,
+        "status": status,
+        "source_ip": request.remote_addr,
+    }
+    audit_logger.log(
+        logging.INFO if outcome == "ok" else logging.WARNING,
+        json.dumps({k: v for k, v in event.items() if v is not None}),
+    )
+    return response
 
 
 def _get_redis():
@@ -192,6 +253,24 @@ def update_policy(policy_id):
         return jsonify({"error": "Failed to update policy"}), 500
 
 
+def _policy_summary(policy):
+    """Project the fields a UI needs from a stored policy document."""
+    metadata = policy.get("metadata", {})
+    measurement = policy.get("validation_rules", {}).get("measurement")
+    return {
+        "policy_id": metadata.get("policy_id", "Unknown"),
+        "name": metadata.get("name", "Unknown"),
+        "policy_type": metadata.get("policy_type", "Unknown"),
+        "key_id": metadata.get("key_id", "Unknown"),
+        "version": metadata.get("version", "Unknown"),
+        "description": metadata.get("description", "No description"),
+        "signed": is_policy_signed(policy),
+        "measurement": (
+            measurement.get("exact_match") if isinstance(measurement, dict) else None
+        ),
+    }
+
+
 @management_bp.route("/policy/v0/get/<policy_id>", methods=["GET"])
 def get_policy(policy_id):
     """Retrieve a security policy from the configured policy store."""
@@ -208,6 +287,10 @@ def get_policy(policy_id):
         logger.error(f"Invalid policy key '{policy_key}': {error_message}")
         return jsonify({"error": error_message}), 400
 
+    view = request.args.get("view", "full")
+    if view not in ("full", "summary"):
+        return jsonify({"error": "view must be 'full' or 'summary'"}), 400
+
     try:
         policy_store = _get_policy_store()
         logger.debug(f"Retrieving policy '{policy_key}'")
@@ -220,7 +303,13 @@ def get_policy(policy_id):
         policy = json.loads(policy_json)
         logger.info(f"Successfully retrieved policy '{policy_key}'")
 
-        response_data = {"policy_key": policy_key, "policy": policy}
+        if view == "summary":
+            response_data = {
+                "policy_key": policy_key,
+                "summary": _policy_summary(policy),
+            }
+        else:
+            response_data = {"policy_key": policy_key, "policy": policy}
         if not is_policy_signed(policy):
             logger.warning(f"Retrieved policy '{policy_key}' is not signed")
             response_data["warning"] = (
@@ -250,6 +339,16 @@ def list_policies():
     if auth_response:
         return auth_response
 
+    type_filter = request.args.get("policy_type")
+    key_id_filter = request.args.get("key_id")
+    if type_filter is not None:
+        type_filter = type_filter.upper()
+        if type_filter not in SUPPORTED_POLICY_TYPES:
+            supported = ", ".join(sorted(SUPPORTED_POLICY_TYPES))
+            return jsonify({"error": f"policy_type must be one of: {supported}"}), 400
+    if key_id_filter is not None and not key_id_filter:
+        return jsonify({"error": "key_id must not be empty"}), 400
+
     try:
         policy_store = _get_policy_store()
         logger.debug("Retrieving all policies from policy store")
@@ -260,6 +359,14 @@ def list_policies():
                     try:
                         policy = json.loads(policy_json)
                         metadata = policy.get("metadata", {})
+                        if type_filter is not None and (
+                            str(metadata.get("policy_type", "")).upper() != type_filter
+                        ):
+                            continue
+                        if key_id_filter is not None and (
+                            metadata.get("key_id") != key_id_filter
+                        ):
+                            continue
                         policy_info = {
                             "policy_id": metadata.get("policy_id", "Unknown"),
                             "name": metadata.get("name", "Unknown"),

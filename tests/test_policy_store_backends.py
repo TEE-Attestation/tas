@@ -713,6 +713,35 @@ class TestSharedPolicyStoreContract:
         assert list(store.list(POLICY_NAMESPACE)) == [replacement]
         assert store.get(CERTIFY_POLICY_NAMESPACE, "shared-id") == cert_doc
 
+    def test_http_list_filters_and_summary_view(self, backend_env, mgmt_headers):
+        backend_name, store, fake_redis = backend_env
+        client = _make_full_test_app(store, fake_redis).test_client()
+        for policy_id, key_id in (("f-1", "key-a"), ("f-2", "key-b")):
+            resp = client.post(
+                "/management/policy/v0/store",
+                headers=mgmt_headers,
+                json=_sample_secret_policy(policy_id, key_id=key_id),
+            )
+            assert resp.status_code == 201, backend_name
+
+        def ids(query):
+            resp = client.get(
+                f"/management/policy/v0/list{query}", headers=mgmt_headers
+            )
+            assert resp.status_code == 200
+            return sorted(p["policy_id"] for p in resp.get_json()["policies"])
+
+        assert ids("") == ["f-1", "f-2"]
+        assert ids("?key_id=key-b") == ["f-2"]
+        assert ids("?policy_type=SEV&key_id=key-a") == ["f-1"]
+        assert ids("?policy_type=TDX") == []
+
+        summary = client.get(
+            "/management/policy/v0/get/f-1?view=summary", headers=mgmt_headers
+        ).get_json()["summary"]
+        assert summary["policy_id"] == "f-1"
+        assert summary["key_id"] == "key-a"
+
     def test_http_update_route_round_trip(self, backend_env, mgmt_headers):
         backend_name, store, fake_redis = backend_env
         app = _make_full_test_app(store, fake_redis)

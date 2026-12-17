@@ -566,6 +566,18 @@ paths:
         schema:
           type: string
         description: Policy identifier
+      - name: view
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - full
+          - summary
+          default: full
+        description: '`full` (default) returns the whole stored policy document.
+          `summary` returns only a projection of its identifying fields and the
+          expected measurement, without the validation rules.'
       responses:
         '200':
           description: Policy retrieved successfully
@@ -579,8 +591,37 @@ paths:
                     description: Redis storage key
                   policy:
                     $ref: '#/components/schemas/PolicyData'
+                  summary:
+                    type: object
+                    description: Returned instead of `policy` when `view=summary`
+                    properties:
+                      policy_id:
+                        type: string
+                      name:
+                        type: string
+                      policy_type:
+                        type: string
+                      key_id:
+                        type: string
+                      version:
+                        type: string
+                      description:
+                        type: string
+                      signed:
+                        type: boolean
+                      measurement:
+                        type: string
+                        nullable: true
+                        description: '`validation_rules.measurement.exact_match`, or
+                          null if the policy has no such rule'
                   warning:
                     type: string
+        '400':
+          description: Invalid policy_id or unknown `view`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '401':
           description: Unauthorized
           content:
@@ -598,10 +639,33 @@ paths:
       tags:
       - Policy Management
       summary: List all policies
-      description: Lists all stored security policies
+      description: Lists stored security policies, optionally filtered by type
+        and/or key_id. Filters combine with AND.
       security:
       - ManagementApiKeyAuth: []
+      parameters:
+      - name: policy_type
+        in: query
+        required: false
+        schema:
+          type: string
+          enum:
+          - SEV
+          - TDX
+        description: Only policies of this type (case-insensitive)
+      - name: key_id
+        in: query
+        required: false
+        schema:
+          type: string
+        description: Only policies that release this key_id
       responses:
+        '400':
+          description: Unsupported `policy_type` or empty filter value
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '200':
           description: Policies listed successfully
           content:
