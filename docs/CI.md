@@ -5,11 +5,11 @@
 ### Overview
 
 The CVM end-to-end (E2E) test checks hardware-backed attestation on real AMD
-SEV-SNP or Intel TDX Confidential VMs. Each run provisions a fresh CVM with
-Terraform, runs a guest script over IAP SSH that installs and builds the
-latest TAS tools and helper repositories, starts TAS with a mock secret
-backend, has `tas_agent` request a secret, checks that the released secret
-matches the stored one, and destroys the VM.
+SEV-SNP or Intel TDX Confidential VMs. Each run provisions a fresh CVM from a
+versioned image containing OS build packages and the Rust toolchain. The guest
+still checks out and builds the selected TAS components, starts TAS with a mock
+secret backend, has `tas_agent` request a secret, checks that the released
+secret matches the stored one, and destroys the VM.
 
 Unit tests cannot cover this path because they do not collect real TEE evidence.
 Provisioning creates billable GCP resources. The example workflow's triggers and
@@ -23,6 +23,7 @@ enabling it in another project.
 | `.github/workflows/tas-cvm-e2e.yml` | Manually dispatched workflow. Validates the selected branch and commit, then calls the runner. |
 | `ci/tas-cvm-e2e/run.sh` | Runner. Provisions the VM, runs the guest test over IAP, and destroys resources on exit. |
 | `ci/tas-cvm-e2e/check.sh` | Non-provisioning checks: shell syntax and Terraform fmt, init, and validate. |
+| `ci/tas-cvm-e2e/image/` | Packer image recipe and setup script for OS packages and the pinned Rust toolchain. |
 | `ci/tas-cvm-e2e/terraform/cvm/` | Terraform for one CVM: `main.tf` (instance and data sources), `variables.tf`, `provider.tf`, and `.terraform.lock.hcl`. |
 | `ci/tas-cvm-e2e/guest/setup_and_test_tas.sh` | Guest test that runs on the VM. |
 | `ci/tas-cvm-e2e/logs/` | Per-run logs. Created at runtime and git-ignored. |
@@ -76,16 +77,18 @@ enabling it in another project.
   Persistent Disk. The runner validates that the CVM type and machine family
   are compatible. The workflow and runner also validate TDX machine types and
   any pinned TDX minimum CPU platform before applying Terraform.
-  The VM has a 20 GB auto-delete boot disk from the public Ubuntu 26.04 LTS
-  image family. It has a maximum runtime (default 90 minutes) so Compute Engine
+  The VM has a 20 GB auto-delete boot disk from the exact versioned
+  `tas-cvm-e2e-base-vN` image selected by `boot_image`. Terraform reads the image
+  before creating the instance, so an unavailable image is an error rather
+  than an automatic fallback. It has a maximum runtime (default 90 minutes) so Compute Engine
   deletes it if the runner never cleans up. The VM has no public IP. It
   requires Cloud NAT or another outbound route for downloading source and
   packages; IAP SSH only provides the inbound administrative tunnel. It runs
   as the guest service account with no OAuth scopes, so untrusted test code
   cannot use the default Compute service account.
-- **Guest test (`guest/setup_and_test_tas.sh`):** Runs on the VM. It installs
-  build prerequisites and stable Rust, detects SEV or TDX, mounts configfs and
-  creates the TAS report slot with the guest-user write access required by the
+- **Guest test (`guest/setup_and_test_tas.sh`):** Verifies the image-provided
+  OS build tools and Rust toolchain, starts Redis, detects SEV or TDX, mounts
+  configfs and creates the TAS report slot with the guest-user write access required by the
   server, then verifies that slot's provider matches the selected platform.
   It fetches TAS at `TAS_COMMIT` and helper repos at their default-branch
   commits, then builds `tas_agent` and `tas-policy`. When you set
@@ -97,8 +100,18 @@ enabling it in another project.
   `E2E ATTESTATION TEST PASSED` only if the released secret matches the stored one.
   Key and policy IDs include the run ID, since the create-only commands reject
   reuse.
-- **Local checks (`check.sh`):** Syntax checks the scripts and runs Terraform
-  format, init, and validate. It provisions nothing.
+- **Local checks (`check.sh`):** Syntax checks the scripts, runs ShellCheck and
+  Packer format/init/validate when those tools are installed, and runs
+  Terraform format/init/validate. It provisions nothing.
+
+### Base image lifecycle
+
+The workflow uses the Terraform default `boot_image`; dispatchers do not need
+to know the image name. Images are immutable, so updating Rust, Git, or OS
+packages requires building a new image and changing that default. The image
+records its source and installed package/toolchain versions. Packer requires
+an exact Ubuntu source image and IAP tunnel access; both Packer and the test VM
+use the `tas-cvm` network tag.
 
 ### GCP project setup
 
@@ -110,18 +123,18 @@ These must exist before the first run. Terraform reads them but does not create 
   region. This repository's CVM Terraform reads these resources; it does not
   create them. See Google Cloud's
   [VPC network and subnet creation instructions](https://cloud.google.com/vpc/docs/create-modify-vpc-networks).
-- A firewall rule allowing TCP 22 from IAP's range `35.235.240.0/20`, with no
-  public SSH. Because the VM has no external IP, configure Cloud NAT or another
-  outbound route for GitHub and package sources. See the Google Cloud
+- A firewall rule targeting the `tas-cvm` network tag and allowing TCP 22 from
+  IAP's range `35.235.240.0/20`. Configure Cloud NAT or another outbound route
+  for GitHub and package sources. See the Google Cloud
   [Public NAT setup guide](https://cloud.google.com/nat/docs/gce-example).
-- Ubuntu 26.04 LTS image family `ubuntu-2604-lts-amd64` from the
-  `ubuntu-os-cloud` project. This image family supports AMD SEV-SNP and Intel
-  TDX. No custom image or additional IAM permissions for image publishing are
-  required.
+- The exact versioned custom image supplied as `boot_image` must exist in the
+  test project. Packer builds it from a pinned, exact Ubuntu 26.04 source image
+  in `ubuntu-os-cloud`.
 - A guest service account, `tas-e2e-test-guest`, with no IAM roles.
 - A deployer service account that creates and deletes the VM, uses IAP SSH, and
-  reads the image and network. Use the narrowest roles that work; Terraform
-  validation does not prove least privilege.
+  reads the custom image and network. It must not have image publishing
+  permissions. Use the narrowest roles that work; Terraform validation does
+  not prove least privilege.
 - A Workload Identity Federation pool and GitHub OIDC provider, granting
   `roles/iam.workloadIdentityUser` on the deployer account. An administrator
   must verify that the provider independently restricts GitHub identity claims
@@ -141,6 +154,7 @@ example values to replace.
 | `TF_VAR_project_id` | Required unless a variable file is used | GCP project ID |
 | `TF_VAR_region` / `TF_VAR_zone` | `us-central1` / `us-central1-a` | Location of the subnet and VM |
 | `TF_VAR_network_name` / `TF_VAR_subnetwork_name` | `tas-e2e-test` | Existing VPC and regional subnet; this Terraform configuration does not create them |
+| `TF_VAR_boot_image` | `tas-cvm-e2e-base-v1` | Optional exact custom image override; missing images fail Terraform planning |
 | `TAS_REPO_URL` | Required | HTTPS GitHub URL of the TAS repository |
 | `TAS_BRANCH` | Required | Branch associated with the tested revision |
 | `TAS_COMMIT` | Empty | Optional lowercase 40-character commit SHA; if empty, the guest resolves the selected branch head |
@@ -167,7 +181,7 @@ Keep variable files out of version control and do not store credentials in them.
 ### Running locally
 
 From the repository root, run the non-provisioning checks (needs Bash and
-Terraform):
+Terraform; ShellCheck and Packer checks run when those tools are installed):
 
 ```bash
 bash ci/tas-cvm-e2e/check.sh
@@ -180,7 +194,33 @@ identity that can create/delete the VM and open an IAP tunnel, and set
 `bash ci/tas-cvm-e2e/run.sh`. Optionally set `TAS_COMMIT` to pin an exact SHA;
 otherwise the guest resolves the branch head when it prepares the source.
 The SHA is not checked against the branch head. The GCP project must allow
-egress from the guest to GitHub, Ubuntu
-package repositories, Rust distribution servers, and Python package indexes;
-no image-family setup or image-publishing permissions are needed. Logs go to
-`ci/tas-cvm-e2e/logs/`; review and redact them before sharing.
+egress from the guest to GitHub, Ubuntu package repositories, and Python
+package indexes.
+
+### Building a base image locally
+
+Install [Packer 1.16.3](https://developer.hashicorp.com/packer/install) and
+ShellCheck, then authenticate with an identity allowed to create the temporary
+VM and image, and open an IAP tunnel. From the repository root:
+
+```bash
+gcloud auth login
+gcloud auth application-default login
+gcloud config set project hpe-labs-cc
+
+packer init ci/tas-cvm-e2e/image/base-image.pkr.hcl
+packer fmt -check ci/tas-cvm-e2e/image/base-image.pkr.hcl
+packer build \
+  -var="project_id=hpe-labs-cc" \
+  -var="zone=europe-west4-a" \
+  -var="network_name=tas-e2e-test" \
+  -var="subnetwork_name=tas-e2e-test" \
+  -var="source_image=ubuntu-2604-resolute-amd64-v20261201" \
+  -var="image_version=v1" \
+  ci/tas-cvm-e2e/image/base-image.pkr.hcl
+```
+
+Replace the example `source_image` with the exact name returned by the
+`gcloud compute images list` command above. Use a new image version rather than
+overwrite an existing one. If Packer fails at IAP tunnel launch, the active
+identity needs IAP tunnel access.

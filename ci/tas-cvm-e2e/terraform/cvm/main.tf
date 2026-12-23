@@ -18,6 +18,11 @@ data "google_compute_subnetwork" "tas_e2e" {
   region = var.region
 }
 
+data "google_compute_image" "tas_e2e_base" {
+  project = var.project_id
+  name    = var.boot_image
+}
+
 resource "google_compute_instance" "tas_cvm" {
   name             = "tas-e2e-test-${lower(terraform.workspace)}"
   machine_type     = var.machine_type
@@ -29,7 +34,7 @@ resource "google_compute_instance" "tas_cvm" {
     auto_delete = true
 
     initialize_params {
-      image  = "projects/ubuntu-os-cloud/global/images/family/ubuntu-2604-lts-amd64"
+      image  = data.google_compute_image.tas_e2e_base.self_link
       size   = 20
       type   = local.boot_disk_type
       labels = local.e2e_labels
