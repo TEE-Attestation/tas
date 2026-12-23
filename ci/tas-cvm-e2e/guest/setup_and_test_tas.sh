@@ -7,8 +7,8 @@
 #
 # This file is part of the TEE Attestation Service.
 #
-# Bootstrap an Ubuntu minimal CVM and run a full end-to-end TAS attestation test:
-#   1. Install OS build dependencies and the Rust toolchain.
+# Run a full end-to-end TAS attestation test on a prepared CVM image:
+#   1. Verify the OS build dependencies and Rust toolchain are present.
 #   2. Clone the TAS server and supporting repositories.
 #   3. Build the TAS tools and install the server environment.
 #   4. Generate API keys, policy signing keys, and local configuration.
@@ -48,8 +48,9 @@ TAS_AGENT_RSA_BITS="${TAS_AGENT_RSA_BITS:-}"
 TOOL_BUILD_DIR="${TAS_TOOL_BUILD_DIR:-$STACK_DIR/.tas-tool-build}"
 TOOL_SOURCE_DIR="$TOOL_BUILD_DIR/src"
 TOOL_BIN_DIR="$TOOL_BUILD_DIR/bin"
-RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+RUSTUP_HOME="${RUSTUP_HOME:-/opt/rustup}"
 CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+PIP_VERSION="25.3.1"
 CONFIG_DIR="${TAS_DEV_CONFIG_DIR:-$HOME/.config/tas-dev}"
 SERVER_HOST="${TAS_SERVER_HOST:-127.0.0.1}"
 TAS_PORT="${TAS_PORT:-5000}"
@@ -142,26 +143,25 @@ cleanup() {
 trap cleanup EXIT
 
 echo "==> Checking OS image dependencies"
-for dependency in sudo; do
-  command -v "$dependency" >/dev/null 2>&1 ||
-    fail "required dependency '$dependency' is missing."
-done
-sudo apt-get update
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-  ca-certificates curl git build-essential pkg-config libssl-dev \
-  python3 python3-venv python3-pip python3-dev redis-server openssl kmod
-for dependency in curl git python3 redis-server redis-cli openssl; do
-  command -v "$dependency" >/dev/null 2>&1 ||
-    fail "required dependency '$dependency' is unavailable after installation."
-done
-RUSTUP_INSTALLER="$(mktemp)"
-curl --proto '=https' --tlsv1.2 -fsS https://sh.rustup.rs -o "$RUSTUP_INSTALLER"
-sh "$RUSTUP_INSTALLER" -y --profile minimal --default-toolchain stable ||
-  fail "installing the stable Rust toolchain failed."
-rm -f "$RUSTUP_INSTALLER"
 export RUSTUP_HOME CARGO_HOME
-export PATH="$CARGO_HOME/bin:$PATH"
-command -v cargo >/dev/null 2>&1 || fail "Rust cargo is unavailable after toolchain installation."
+export PATH="/opt/cargo/bin:$CARGO_HOME/bin:$PATH"
+IMAGE_MANIFEST=/etc/tas-cvm-e2e-image-manifest
+[[ -r "$IMAGE_MANIFEST" ]] ||
+  fail "base image manifest is missing; use a prepared TAS CVM E2E image."
+echo "Using base image manifest:"
+cat "$IMAGE_MANIFEST"
+command -v sudo >/dev/null 2>&1 ||
+  fail "required dependency 'sudo' is missing."
+for dependency in curl git python3 redis-server redis-cli openssl \
+    pkg-config cc cargo rustc modprobe; do
+  command -v "$dependency" >/dev/null 2>&1 ||
+    fail "required dependency '$dependency' is unavailable in the base image."
+done
+python3 -m venv --help >/dev/null 2>&1 ||
+  fail "python3 venv support is unavailable in the base image."
+[[ -r /usr/include/openssl/ssl.h ]] ||
+  fail "OpenSSL development headers are unavailable in the base image."
+echo "Using Rust toolchain: $(rustc --version); $(cargo --version)"
 sudo systemctl start redis-server
 redis-cli ping | grep -qx PONG || fail "Redis is not responding to PING."
 
@@ -346,7 +346,7 @@ echo "==> Building the TAS server environment"
 # Use a dedicated virtual environment and install the local TEE helper
 # packages in editable mode alongside the server's pinned requirements.
 python3 -m venv "$STACK_DIR/tas/.venv"
-"$STACK_DIR/tas/.venv/bin/pip" install --upgrade pip
+"$STACK_DIR/tas/.venv/bin/pip" install --upgrade "pip==$PIP_VERSION"
 "$STACK_DIR/tas/.venv/bin/pip" install \
   -e "$STACK_DIR/sev_pytools" -e "$STACK_DIR/tdx_pytools" \
   -r "$STACK_DIR/tas/requirements.txt"

@@ -65,3 +65,14 @@ variable "vm_max_runtime_minutes" {
     error_message = "vm_max_runtime_minutes must be a whole number between 30 and 240."
   }
 }
+
+variable "boot_image" {
+  description = "Immutable, versioned TAS CVM E2E base image name in project_id"
+  type        = string
+  default     = "tas-cvm-e2e-base-v1"
+
+  validation {
+    condition     = can(regex("^tas-cvm-e2e-base-v[0-9]+$", var.boot_image))
+    error_message = "boot_image must be a versioned image name such as tas-cvm-e2e-base-v1."
+  }
+}
